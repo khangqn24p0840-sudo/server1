@@ -143,6 +143,17 @@ TOKEN_DAYS = int(os.environ.get("TOKEN_DAYS", "30"))
 MAX_TEXT = 5000
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
+# DeepfakeBench runs as a separate inference service. The Flask server only
+# forwards consented face crops; it never pretends a missing model is safe.
+DEEPFAKEBENCH_URL = os.environ.get("DEEPFAKEBENCH_URL", "").strip()
+DEEPFAKEBENCH_API_KEY = os.environ.get("DEEPFAKEBENCH_API_KEY", "").strip()
+DEEPFAKEBENCH_MODEL = os.environ.get("DEEPFAKEBENCH_MODEL", "ftcn").strip().lower() or "ftcn"
+DEEPFAKEBENCH_TIMEOUT_SEC = max(3, min(60, int(os.environ.get("DEEPFAKEBENCH_TIMEOUT_SEC", "25"))))
+MAX_VIDEO_FRAMES = 16
+MIN_VIDEO_FRAMES = 8
+MAX_VIDEO_FRAME_BYTES = 250 * 1024
+MAX_VIDEO_TOTAL_BYTES = 4 * 1024 * 1024
+
 # ----------------------------------------------------------------- ML model distribution
 # Model is stored outside the APK and served by this same Flask server.
 # The Android app checks /api/model/manifest and downloads the TFLite file
@@ -521,6 +532,11 @@ def health():
         ai_provider=provider,
         ai_model=configured_ai_model(),
         media_ai=provider in ("openrouter", "gemini"),
+        deepfake_ai={
+            "configured": bool(DEEPFAKEBENCH_URL),
+            "model": DEEPFAKEBENCH_MODEL,
+            "mode": "deepfakebench_remote" if DEEPFAKEBENCH_URL else "not_configured",
+        },
     )
 
 
@@ -2652,6 +2668,161 @@ def analyze_media():
     verdict = "likely_fake" if score >= 0.65 else "uncertain" if score >= 0.35 else "likely_real"
     note = " ".join(notes) or "Chưa thấy dấu hiệu bất thường. Kết quả chỉ mang tính tham khảo."
     return jsonify(verdict=verdict, score=score, note=note)  # score: 0..1 (app tự nhân 100 để hiện %)
+
+
+def _deepfakebench_unavailable(note, status="unavailable"):
+    """Return an explicitly unverified result; never convert missing inference into 'real'."""
+    return jsonify(
+        verdict="uncertain",
+        confidence="LOW",
+        frames_analyzed=0,
+        note=note,
+        model=DEEPFAKEBENCH_MODEL,
+        detector="DeepfakeBench",
+        model_status=status,
+    )
+
+
+@app.post("/api/analyze/video")
+@auth
+def analyze_video():
+    """Forward a short, consented face-frame sequence to the configured DeepfakeBench service."""
+    rate_limit(("video", g.user["id"]), 8)
+    d = body()
+    if not DEEPFAKEBENCH_URL:
+        return _deepfakebench_unavailable(
+            "Máy chủ chưa cấu hình dịch vụ DeepfakeBench. Chưa thể xác minh video này; không xem là an toàn.",
+            "not_configured",
+        )
+
+    parsed = urlparse(DEEPFAKEBENCH_URL)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        app.logger.error("DeepfakeBench URL is invalid; check server configuration.")
+        return _deepfakebench_unavailable(
+            "Địa chỉ dịch vụ DeepfakeBench chưa hợp lệ. Video chưa được xác minh.",
+            "configuration_error",
+        )
+
+    frames = d.get("frames")
+    if not isinstance(frames, list) or not (MIN_VIDEO_FRAMES <= len(frames) <= MAX_VIDEO_FRAMES):
+        raise ApiError(f"Cần gửi từ {MIN_VIDEO_FRAMES} đến {MAX_VIDEO_FRAMES} khung hình khuôn mặt.")
+    try:
+        duration_ms = int(d.get("duration_ms", 0))
+    except (TypeError, ValueError):
+        raise ApiError("Thời lượng video không hợp lệ.")
+    if duration_ms < 3000 or duration_ms > 30000:
+        raise ApiError("Thời lượng phân tích phải trong khoảng 3–30 giây.")
+
+    normalized_frames = []
+    total_bytes = 0
+    previous_timestamp = -1
+    allowed_mimes = {"image/jpeg", "image/png", "image/webp"}
+    for index, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise ApiError(f"Khung hình {index + 1} không hợp lệ.")
+        mime = str(frame.get("mime", "image/jpeg")).lower().strip()
+        if mime not in allowed_mimes:
+            raise ApiError(f"Định dạng khung hình {index + 1} không được hỗ trợ.")
+        try:
+            timestamp_ms = int(frame.get("timestamp_ms", -1))
+        except (TypeError, ValueError):
+            raise ApiError(f"Mốc thời gian khung hình {index + 1} không hợp lệ.")
+        if timestamp_ms < 0 or timestamp_ms <= previous_timestamp or timestamp_ms > duration_ms + 1000:
+            raise ApiError("Các mốc thời gian khung hình phải tăng dần và nằm trong thời lượng video.")
+        previous_timestamp = timestamp_ms
+
+        encoded = str(frame.get("data", "")).strip()
+        if encoded.startswith("data:"):
+            encoded = encoded.split(",", 1)[-1]
+        try:
+            image_bytes = base64.b64decode(encoded, validate=True)
+        except Exception:
+            raise ApiError(f"Không giải mã được khung hình {index + 1}.")
+        if not image_bytes or len(image_bytes) > MAX_VIDEO_FRAME_BYTES:
+            raise ApiError(f"Khung hình {index + 1} rỗng hoặc vượt giới hạn 250 KB.")
+
+        valid_signature = (
+            (mime == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
+            or (mime == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (mime == "image/webp" and len(image_bytes) >= 12
+                and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP")
+        )
+        if not valid_signature:
+            raise ApiError(f"Nội dung khung hình {index + 1} không khớp định dạng {mime}.")
+        total_bytes += len(image_bytes)
+        if total_bytes > MAX_VIDEO_TOTAL_BYTES:
+            raise ApiError("Tổng dung lượng chuỗi khung hình vượt giới hạn 4 MB.")
+        normalized_frames.append({
+            "timestamp_ms": timestamp_ms,
+            "mime": mime,
+            "data": base64.b64encode(image_bytes).decode("ascii"),
+        })
+
+    payload = {
+        "model": DEEPFAKEBENCH_MODEL,
+        "duration_ms": duration_ms,
+        "frames": normalized_frames,
+    }
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if DEEPFAKEBENCH_API_KEY:
+        headers["X-API-Key"] = DEEPFAKEBENCH_API_KEY
+    req = urllib.request.Request(
+        DEEPFAKEBENCH_URL,
+        data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=DEEPFAKEBENCH_TIMEOUT_SEC) as response:
+            raw = response.read(128 * 1024 + 1)
+        if len(raw) > 128 * 1024:
+            raise ValueError("DeepfakeBench response too large")
+        result = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        app.logger.warning("DeepfakeBench inference unavailable (%s).", type(exc).__name__)
+        return _deepfakebench_unavailable(
+            "Không kết nối được bộ phân tích DeepfakeBench. Video chưa được xác minh.",
+            "inference_unavailable",
+        )
+
+    if not isinstance(result, dict):
+        return _deepfakebench_unavailable("DeepfakeBench trả về dữ liệu không hợp lệ.", "invalid_response")
+    verdict = str(result.get("verdict", "")).lower()
+    if verdict not in {"likely_fake", "suspicious", "likely_real", "uncertain"}:
+        return _deepfakebench_unavailable(
+            "Bộ phân tích chưa trả về kết luận hợp lệ. Video chưa được xác minh.",
+            "invalid_response",
+        )
+    confidence = str(result.get("confidence", "LOW")).upper()
+    if confidence not in {"LOW", "MEDIUM", "HIGH"}:
+        confidence = "LOW"
+    try:
+        frames_analyzed = int(result.get("frames_analyzed", len(normalized_frames)))
+    except (TypeError, ValueError):
+        frames_analyzed = len(normalized_frames)
+    frames_analyzed = max(0, min(len(normalized_frames), frames_analyzed))
+    if frames_analyzed < MIN_VIDEO_FRAMES:
+        verdict, confidence = "uncertain", "LOW"
+    note = re.sub(r"[\x00-\x1f\x7f]", " ", str(result.get("note", ""))).strip()[:500]
+    if not note:
+        note = "Kết quả DeepfakeBench chỉ là chỉ báo hỗ trợ, không xác thực danh tính người gọi."
+    model_name = re.sub(r"[^a-zA-Z0-9._-]", "", str(result.get("model", DEEPFAKEBENCH_MODEL)))[:80]
+    fake_probability = result.get("fake_probability")
+    try:
+        fake_probability = max(0.0, min(1.0, float(fake_probability)))
+    except (TypeError, ValueError):
+        fake_probability = None
+
+    return jsonify(
+        verdict=verdict,
+        confidence=confidence,
+        frames_analyzed=frames_analyzed,
+        note=note,
+        model=model_name or DEEPFAKEBENCH_MODEL,
+        detector="DeepfakeBench",
+        model_status="ok",
+        fake_probability=fake_probability,
+    )
 
 
 start_news_worker()
