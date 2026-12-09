@@ -150,12 +150,22 @@ class ConversationMonitorNormalizationTests(unittest.TestCase):
             "evidence": ["Yêu cầu nạp tiền", "Hứa hoa hồng cao"],
             "recommended_action": "Dừng giao dịch và xác minh",
             "confidence": "HIGH",
+            "intent": "ACTIVE_REQUEST",
+            "temporal_context": "PRESENT",
+            "actor": "OTHER",
+            "target": "USER",
+            "requested_action": "Nạp tiền để kích hoạt",
         }, ensure_ascii=False)
         result = server.normalize_conversation_analysis(raw)
         self.assertIsNotNone(result)
         self.assertEqual(result["risk_score"], 87)
         self.assertEqual(result["risk_level"], "HIGH")
         self.assertEqual(len(result["evidence"]), 2)
+        self.assertEqual(result["intent"], "ACTIVE_REQUEST")
+        self.assertEqual(result["temporal_context"], "PRESENT")
+        self.assertEqual(result["actor"], "OTHER")
+        self.assertEqual(result["target"], "USER")
+        self.assertEqual(result["requested_action"], "Nạp tiền để kích hoạt")
 
     def test_clamps_score_and_bounds_evidence(self):
         raw = json.dumps({
@@ -232,14 +242,19 @@ class ConversationMonitorApiTests(unittest.TestCase):
             "evidence": ["Yêu cầu nạp tiền trước", "Hứa hoa hồng cao"],
             "recommended_action": "Dừng giao dịch và xác minh độc lập.",
             "confidence": "HIGH",
+            "intent": "ACTIVE_REQUEST",
+            "temporal_context": "PRESENT",
+            "actor": "OTHER",
+            "target": "USER",
+            "requested_action": "Nạp tiền để kích hoạt",
         }, ensure_ascii=False)
         with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
              patch.object(server, "gemini", return_value=raw) as gemini_call:
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [
-                    {"sender": "Người lạ", "text": "Việc nhẹ lương cao", "timestamp": 1000},
-                    {"sender": "Người lạ", "text": "Nạp tiền để kích hoạt", "timestamp": 2000},
+                    {"sender": "Bạn", "text": "Mình đang tìm hiểu việc online", "sender_role": "SELF", "sender_confidence": 0.91, "source": "accessibility", "timestamp": None, "observed_at": 1000},
+                    {"sender": "Người trò chuyện", "text": "Nạp tiền để kích hoạt", "sender_role": "OTHER", "sender_confidence": 0.88, "source": "accessibility", "timestamp": None, "observed_at": 2000},
                 ]},
                 headers=headers,
             )
@@ -249,7 +264,15 @@ class ConversationMonitorApiTests(unittest.TestCase):
         self.assertEqual(payload["risk_score"], 82)
         self.assertEqual(payload["message_count"], 2)
         self.assertEqual(payload["last_message_timestamp"], 2000)
+        self.assertEqual(payload["intent"], "ACTIVE_REQUEST")
+        self.assertEqual(payload["actor"], "OTHER")
+        self.assertEqual(payload["target"], "USER")
         self.assertTrue(payload["ai"])
+        prompt = gemini_call.call_args.args[1]
+        self.assertIn('"sender_role": "SELF"', prompt)
+        self.assertIn('"sender_role": "OTHER"', prompt)
+        self.assertIn('"message_timestamp": null', prompt)
+        self.assertIn('"observed_at": 2000', prompt)
         gemini_call.assert_called_once()
 
     def test_endpoint_receives_previous_memory_and_returns_updated_memory(self):
