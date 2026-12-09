@@ -207,6 +207,10 @@ class ConversationMonitorNormalizationTests(unittest.TestCase):
         self.assertEqual(low["risk_level"], "LOW")
         self.assertEqual(medium["risk_level"], "MEDIUM")
         self.assertEqual(high["risk_level"], "HIGH")
+        self.assertEqual(low["intent"], "UNCERTAIN")
+        self.assertEqual(low["temporal_context"], "UNKNOWN")
+        self.assertEqual(low["actor"], "UNKNOWN")
+        self.assertEqual(low["target"], "UNKNOWN")
 
 
 class ConversationMonitorApiTests(unittest.TestCase):
@@ -316,6 +320,11 @@ class ConversationMonitorApiTests(unittest.TestCase):
             response.get_json()["conversation_memory"]["behavior_patterns"],
             ["Chuyển từ thân thiện sang thúc ép."],
         )
+        # Older app payloads remain accepted, but the server does not guess who spoke.
+        prompt = gemini_call.call_args.args[1]
+        self.assertIn('"sender_role": "UNKNOWN"', prompt)
+        self.assertIn('"sender_confidence": 0.0', prompt)
+        self.assertIn('"source": "legacy"', prompt)
 
     def test_endpoint_rejects_more_than_twelve_messages(self):
         headers = self.register()
