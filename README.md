@@ -120,6 +120,60 @@ App chỉ gọi endpoint sau khi người dùng đồng ý bật phân tích t�
 Các endpoint `/api/chat`, `/api/analyze/text` và `/api/analyze/media` giữ nguyên giao thức hiện tại.
 Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn.
 
+## DeepfakeBench: phân tích chuỗi khung hình video call
+
+Android chỉ gửi ảnh crop khuôn mặt sau khi người dùng bật riêng quyền phân tích video call.
+Client lấy tối đa 16 khung hình theo thứ tự thời gian (khoảng 1 khung/giây), giới hạn mỗi ảnh 250 KB
+và gửi tới `POST /api/analyze/video`. Server yêu cầu đăng nhập, kiểm tra chữ ký định dạng/dung lượng,
+không ghi ảnh xuống đĩa, rồi chuyển tiếp sang dịch vụ DeepfakeBench đã cấu hình.
+
+**DeepfakeBench là framework, không phải một checkpoint video dùng ngay.** ScamShield chọn FTCN làm
+điểm tích hợp video ban đầu. Cần triển khai một inference service tương thích trước khi bật:
+`DEEPFAKEBENCH_URL=https://<máy-chạy-detector>/predict`, cùng `DEEPFAKEBENCH_MODEL=ftcn`.
+Có thể đặt `DEEPFAKEBENCH_API_KEY` để bảo vệ dịch vụ. Không nhúng khóa này vào APK.
+
+### Giao thức của inference service
+
+Server gửi JSON dạng:
+```json
+{
+  "model": "ftcn",
+  "duration_ms": 15000,
+  "frames": [
+    {"timestamp_ms": 0, "mime": "image/jpeg", "data": "<base64>"},
+    {"timestamp_ms": 1000, "mime": "image/jpeg", "data": "<base64>"}
+  ]
+}
+```
+
+Dịch vụ cần trả JSON:
+```json
+{
+  "verdict": "likely_fake",
+  "confidence": "MEDIUM",
+  "fake_probability": 0.78,
+  "frames_analyzed": 16,
+  "model": "ftcn",
+  "note": "Temporal artifacts detected"
+}
+```
+
+`verdict` nhận `likely_fake`, `suspicious`, `likely_real` hoặc `uncertain`;
+`confidence` nhận `LOW`, `MEDIUM` hoặc `HIGH`. Ngưỡng phân loại phải được hiệu chỉnh trên tập kiểm thử
+độc lập của chính mô hình trước khi đưa vào sử dụng thực tế. Server chỉ chuyển tiếp kết quả đã kiểm tra,
+không tự suy ra kết luận từ `fake_probability`.
+
+Nếu chưa cấu hình URL, dịch vụ không hoạt động hoặc trả sai giao thức, API trả `uncertain` và ghi rõ
+video chưa được xác minh; không biến lỗi thành kết quả an toàn. Endpoint chỉ giữ dữ liệu trong bộ nhớ
+trong lúc xử lý và không lưu khung hình vào cơ sở dữ liệu.
+
+**Lưu ý về trọng số:** mã nguồn DeepfakeBench cung cấp framework và một số checkpoint, nhưng FTCN cần
+checkpoint detector đã huấn luyện cho deepfake; trọng số 3D ResNet-50 đi kèm chỉ là backbone khởi tạo,
+không phải bản hoàn chỉnh để nhận biết deepfake. Vì vậy không đặt `DEEPFAKEBENCH_URL` cho tới khi
+đã huấn luyện/đánh giá và triển khai đúng checkpoint FTCN. Trạng thái endpoint có trong `GET /health`
+ở trường `deepfake_ai`.
+
+
 
 ## 3b. Tra cứu tài khoản ngân hàng (VietQR)
 
