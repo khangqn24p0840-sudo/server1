@@ -79,24 +79,46 @@ chọn `AI_PROVIDER=gemini`. Chúng **không được gọi tự động** khi `
 ### API phân tích ngữ cảnh hội thoại
 
 `POST /api/monitor/conversation` yêu cầu đăng nhập và nhận tối đa 12 tin nhắn thuộc **một cuộc trò chuyện đã chọn**.
-Giao thức Android không thay đổi:
+Các trường cũ `sender`, `text`, `timestamp` vẫn được chấp nhận. Bản Android mới gửi thêm vai trò người nói và thông tin nguồn:
 
 ```json
 {
   "messages": [
-    {"sender": "Người gửi", "text": "Nội dung tin nhắn", "timestamp": 1794900000000}
+    {
+      "sender": "Bạn",
+      "sender_role": "SELF",
+      "sender_confidence": 0.82,
+      "source": "accessibility",
+      "text": "Mình đang tìm hiểu việc online",
+      "timestamp": null,
+      "observed_at": 1794900000000
+    },
+    {
+      "sender": "Đối phương",
+      "sender_role": "OTHER",
+      "sender_confidence": 0.82,
+      "source": "accessibility",
+      "text": "Bạn cần nạp tiền để kích hoạt",
+      "timestamp": null,
+      "observed_at": 1794900005000
+    }
   ]
 }
 ```
 
-Máy chủ trả về `risk_score`, `risk_level`, `summary`, `evidence`, `recommended_action`, `confidence` và
-`conversation_memory`. App lưu bộ nhớ thread ở thiết bị và gửi lại ở lần phân tích sau; server không lưu transcript
+`sender_role` nhận `SELF`, `OTHER` hoặc `UNKNOWN`; `sender_confidence` là độ chắc chắn 0–1.
+Với Accessibility, `timestamp` phải để `null` nếu Android chỉ biết lúc nhìn thấy bong bóng; `observed_at` là thời điểm ghi nhận,
+không phải thời điểm người gửi thực sự gửi tin. Client cũ không gửi các trường mới vẫn được hỗ trợ; server sẽ mặc định vai trò `UNKNOWN`.
+
+Kết quả trả về gồm `risk_score`, `risk_level`, `intent`, `temporal_context`, `actor`, `target`,
+`requested_action`, `summary`, `evidence`, `recommended_action`, `confidence` và `conversation_memory`.
+AI phải phân biệt việc kể lại chuyện cũ, trích dẫn, hỏi tìm hiểu và yêu cầu đang diễn ra; nếu không đủ thông tin về người nói,
+AI cần hạ độ tin cậy thay vì tự đoán. App lưu bộ nhớ thread ở thiết bị và gửi lại ở lần phân tích sau; server không lưu transcript
 hoặc bộ nhớ hội thoại. Endpoint giới hạn 12 yêu cầu/phút/tài khoản và transcript tối đa 6.000 ký tự.
 App chỉ gọi endpoint sau khi người dùng đồng ý bật phân tích tự động hoặc chủ động bấm phân tích.
 
-Các endpoint `/api/chat`, `/api/analyze/text`, `/api/analyze/media` và `/api/monitor/conversation` giữ nguyên
-request/response Android hiện tại. Chỉ nhà cung cấp AI phía server thay đổi. Nếu dịch vụ miễn phí không khả dụng,
-bộ quy tắc cục bộ vẫn có thể tạo kết quả dự phòng. Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn.
+Các endpoint `/api/chat`, `/api/analyze/text` và `/api/analyze/media` giữ nguyên giao thức hiện tại.
+Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn.
 
 
 ## 3b. Tra cứu tài khoản ngân hàng (VietQR)
