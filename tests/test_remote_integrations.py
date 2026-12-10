@@ -234,7 +234,9 @@ class PhoBERTConnectionTests(unittest.TestCase):
             "confidence": "MEDIUM",
             "conversation_memory": {},
         }, ensure_ascii=False)
-        with patch.object(server, "provider_is_configured", return_value=True), patch.object(
+        with patch.object(server, "PHOBERT_URL", "https://phobert.example"), patch.object(
+            server, "provider_is_configured", return_value=True
+        ), patch.object(
             server, "call_phobert_assist", return_value=phobert
         ), patch.object(server, "ai_generate", return_value=llm_result) as llm_call:
             response = self.client.post(
