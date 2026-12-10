@@ -533,6 +533,10 @@ class AiActivityHistoryTests(unittest.TestCase):
         )
         self.assertEqual(registered.status_code, 200, registered.get_json())
         headers = {"Authorization": "Bearer " + registered.get_json()["token"]}
+        consent = self.client.post(
+            "/api/monitor/consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(consent.status_code, 200, consent.get_json())
         with patch.object(server, "GEMINI_API_KEY", ""):
             response = self.client.post(
                 "/api/monitor/conversation",
