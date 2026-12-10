@@ -297,6 +297,10 @@ def init_db():
           provider TEXT,
           model TEXT);
         CREATE INDEX IF NOT EXISTS idx_ai_activity_ts ON ai_activity(ts DESC);
+        CREATE TABLE IF NOT EXISTS monitor_settings(
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS family_chats(
           id INTEGER PRIMARY KEY,
           name TEXT NOT NULL,
@@ -530,9 +534,56 @@ def ai_model_used():
     return getattr(_GEMINI_LOCAL, "model_used", None) or configured_ai_model()
 
 
+def phobert_health_status():
+    """Probe the remote PhoBERT service; distinguish configured from actually loaded."""
+    configured = bool(PHOBERT_URL and len(PHOBERT_API_KEY) >= 32)
+    status = {
+        "configured": configured,
+        "available": False,
+        "model": PHOBERT_MODEL_NAME,
+        "mode": "unavailable" if configured else "disabled",
+        "loaded": False,
+    }
+    if not configured:
+        return status
+    try:
+        parsed = urlparse(PHOBERT_URL)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or (parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"))
+        ):
+            return status
+        req = urllib.request.Request(
+            PHOBERT_URL + "/health",
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=min(PHOBERT_TIMEOUT_SEC, 4)) as response:
+            raw = response.read(16 * 1024 + 1)
+        if len(raw) > 16 * 1024:
+            return status
+        payload = json.loads(raw.decode("utf-8"))
+        loaded = (
+            isinstance(payload, dict)
+            and payload.get("ok") is True
+            and payload.get("loaded") is True
+            and payload.get("model") == PHOBERT_MODEL_NAME
+        )
+        status["loaded"] = bool(loaded)
+        status["available"] = bool(loaded)
+        status["mode"] = "remote_auxiliary" if loaded else "unavailable"
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        pass
+    except Exception:
+        app.logger.warning("PhoBERT health probe failed")
+    return status
+
+
 @app.get("/health")
 def health():
     provider = configured_ai_provider()
+    phobert_status = phobert_health_status()
     return jsonify(
         ok=True,
         ai=provider in ("openrouter", "gemini"),
@@ -544,11 +595,7 @@ def health():
             "model": DEEPFAKEBENCH_MODEL,
             "mode": "deepfakebench_remote" if DEEPFAKEBENCH_URL else "not_configured",
         },
-        phobert_ai={
-            "configured": bool(PHOBERT_URL and PHOBERT_API_KEY),
-            "model": PHOBERT_MODEL_NAME,
-            "mode": "remote_auxiliary" if PHOBERT_URL and PHOBERT_API_KEY else "disabled",
-        },
+        phobert_ai=phobert_status,
     )
 
 
@@ -560,6 +607,7 @@ def admin_ai_status():
         usage = {name: dict(values) for name, values in _AI_STATUS.items()}
     candidates = [(name, values) for name, values in usage.items() if values["last_at"] is not None]
     latest = max(candidates, key=lambda pair: pair[1]["last_at"]) if candidates else (None, None)
+    phobert_status = phobert_health_status()
     provider_status = {
         "configured": provider_is_configured(),
         "provider": configured_ai_provider(),
@@ -573,11 +621,7 @@ def admin_ai_status():
         ai_service=provider_status,
         gemini=provider_status,  # legacy alias for older admin pages
         media_ai={"configured": provider_is_configured()},
-        phobert_ai={
-            "configured": bool(PHOBERT_URL and PHOBERT_API_KEY),
-            "model": PHOBERT_MODEL_NAME,
-            "mode": "remote_auxiliary" if PHOBERT_URL and PHOBERT_API_KEY else "disabled",
-        },
+        phobert_ai=phobert_status,
         monitor_chat=usage["monitor"],
         normal_chat=usage["chat"],
         ml_model={"available": MODEL_PATH.is_file(),
@@ -2376,11 +2420,36 @@ def call_phobert_assist(messages):
     }
 
 
+@app.post("/api/monitor/consent")
+@auth
+def monitor_consent_api():
+    """Persist the user's opt-in choice for automatic conversation monitoring."""
+    rate_limit(("monitor_consent", g.user["id"]), 20, per=60)
+    enabled = body().get("enabled")
+    if not isinstance(enabled, bool):
+        raise ApiError("Trường enabled phải là true hoặc false.")
+    now = int(time.time())
+    db().execute(
+        "INSERT INTO monitor_settings(user_id,enabled,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at",
+        (g.user["id"], 1 if enabled else 0, now),
+    )
+    db().commit()
+    return jsonify(ok=True, enabled=enabled, updated_at=now)
+
+
 @app.post("/api/monitor/conversation")
 @auth
 def monitor_conversation_api():
     """Analyze one selected tracked conversation with Gemini; transcript is not stored server-side."""
     rate_limit(("monitor_conversation", g.user["id"]), 12, per=60)
+    consent = db().execute(
+        "SELECT enabled FROM monitor_settings WHERE user_id=?",
+        (g.user["id"],),
+    ).fetchone()
+    if not consent or not consent["enabled"]:
+        raise ApiError("Bạn chưa đồng ý bật phân tích hội thoại tự động.", 403)
+
     if not provider_is_configured():
         _GEMINI_LOCAL.provider_used = AI_PROVIDER if AI_PROVIDER in ("openrouter", "gemini") else "rules"
         _GEMINI_LOCAL.model_used = None
@@ -2430,6 +2499,7 @@ def monitor_conversation_api():
             sender_confidence = 0.0
         sender_confidence = max(0.0, min(1.0, sender_confidence))
         source = str(item.get("source", "legacy")).strip().lower()[:24]
+        source = {"screen": "accessibility", "social": "notification"}.get(source, source)
         if source not in ("accessibility", "notification", "sms", "legacy"):
             source = "legacy"
 
