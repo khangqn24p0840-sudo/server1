@@ -120,6 +120,53 @@ App chỉ gọi endpoint sau khi người dùng đồng ý bật phân tích t�
 Các endpoint `/api/chat`, `/api/analyze/text` và `/api/analyze/media` giữ nguyên giao thức hiện tại.
 Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn.
 
+## PhoBERT NEW_1307 V5 FP32 (tín hiệu phụ cho Theo dõi chat)
+
+Server Flask chính vẫn nhẹ và **không cài PyTorch/Transformers**. PhoBERT chạy như một dịch vụ suy luận riêng
+trên Colab hoặc máy chủ đủ RAM; server gọi dịch vụ qua HTTPS bằng token Bearer. Điều này tránh nạp checkpoint
+580 MB vào máy Windows cấu hình thấp. Chỉ bật tính năng sau khi đã đánh giá trên dữ liệu kiểm thử phù hợp.
+
+Trong file `.env` của server Flask:
+
+```env
+PHOBERT_URL=https://URL-HTTPS-CUA-DICH-VU-PHOBERT
+PHOBERT_API_KEY=CHUOI_BI_MAT_DAI_NGAU_NHIEN
+PHOBERT_TIMEOUT_SEC=20
+```
+
+Dịch vụ suy luận cung cấp `POST /predict` và `GET /health`. File `phobert_inference_service.py` trong repository
+là dịch vụ riêng; cài các thư viện trong `requirements-phobert.txt`, đặt `PHOBERT_MODEL_DIR` trỏ tới thư mục
+checkpoint FP32 có `best_model.pt`, `model_config.json`, `config.json` và tokenizer; đặt
+`PHOBERT_VNCORENLP_DIR` tới thư mục VnCoreNLP đã cài Java. Dịch vụ yêu cầu `PHOBERT_API_KEY` giống khóa ở server.
+
+Ví dụ thư mục checkpoint:
+`PhoBERT_Merged_1307_V5_MessageLocal_Run1/` — **không dùng** thư mục INT8 hoặc Selective INT8.
+Không tải checkpoint 580 MB lên GitHub và không đặt khóa vào repository.
+
+Khi đã cấu hình, endpoint `POST /api/monitor/conversation` gửi cùng nhóm tin nhắn tới PhoBERT FP32,
+sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào prompt như **tín hiệu phụ** cho OpenRouter/Gemini.
+LLM hiện tại vẫn trả kết quả API cuối cùng; PhoBERT không tự nâng/hạ điểm rủi ro và không thay thế LLM.
+Nếu dịch vụ PhoBERT lỗi hoặc timeout, server tiếp tục đường phân tích AI hiện có và trả
+`phobert_status=unavailable`; không biến lỗi thành kết quả BENIGN. `GET /health` và `/admin/ai-status`
+có trạng thái cấu hình PhoBERT.
+
+**Quyền riêng tư:** khi bật kết nối này, transcript đã được người dùng cho phép phân tích sẽ được gửi thêm tới
+dịch vụ PhoBERT từ xa. Dịch vụ mẫu chỉ xử lý trong bộ nhớ và không ghi transcript xuống đĩa. Chỉ dùng URL HTTPS,
+giữ khóa Bearer bí mật và tắt `PHOBERT_URL` khi không cần. Kết quả PhoBERT là tín hiệu hỗ trợ, không phải kết luận
+xác thực; các thử nghiệm đã cho thấy mô hình FP32 vẫn có trường hợp bỏ sót.
+
+### Chạy dịch vụ PhoBERT trên Colab
+
+1. Mở một Colab runtime mới, mount Google Drive.
+2. Cài `requirements-phobert.txt` (PyTorch có sẵn trên Colab; nếu môi trường khác, cài PyTorch phù hợp riêng).
+3. Đặt `PHOBERT_MODEL_DIR` tới `MyDrive/ScamShield/PhoBERT_Merged_1307_V5_MessageLocal_Run1`,
+   `PHOBERT_VNCORENLP_DIR` tới `MyDrive/ScamShield/VnCoreNLP`, và tạo một `PHOBERT_API_KEY` bí mật.
+4. Chạy `python phobert_inference_service.py` ở cổng 8765, rồi tạo HTTPS tunnel tới cổng đó.
+5. Chép URL tunnel và cùng API key vào `.env` của server Flask, sau đó khởi động lại server.
+
+Runtime Colab và tunnel tạm thời có thể ngắt hoặc đổi URL; đây chỉ là cách thử nghiệm. Muốn dùng liên tục,
+hãy triển khai dịch vụ trên máy chủ riêng có đủ RAM và HTTPS.
+
 ## DeepfakeBench: phân tích chuỗi khung hình video call
 
 Android chỉ gửi ảnh crop khuôn mặt sau khi người dùng bật riêng quyền phân tích video call.
