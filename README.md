@@ -115,7 +115,11 @@ Kết quả trả về gồm `risk_score`, `risk_level`, `intent`, `temporal_con
 AI phải phân biệt việc kể lại chuyện cũ, trích dẫn, hỏi tìm hiểu và yêu cầu đang diễn ra; nếu không đủ thông tin về người nói,
 AI cần hạ độ tin cậy thay vì tự đoán. App lưu bộ nhớ thread ở thiết bị và gửi lại ở lần phân tích sau; server không lưu transcript
 hoặc bộ nhớ hội thoại. Endpoint giới hạn 12 yêu cầu/phút/tài khoản và transcript tối đa 6.000 ký tự.
-App chỉ gọi endpoint sau khi người dùng đồng ý bật phân tích tự động hoặc chủ động bấm phân tích.
+Trước khi gửi hội thoại, Android gọi `POST /api/monitor/consent` với `{"enabled":true}` sau khi người dùng bật tính năng;
+khi tắt tính năng, app gửi `{"enabled":false}`. Server lưu lựa chọn theo tài khoản và trả HTTP 403 cho
+`/api/monitor/conversation` nếu chưa bật đồng ý. API đồng ý yêu cầu đăng nhập.
+Nguồn `screen` của app được chuẩn hóa thành `accessibility`, còn `social` thành `notification`;
+các nguồn `accessibility`, `notification`, `sms` và `legacy` cũng được chấp nhận.
 
 Các endpoint `/api/chat`, `/api/analyze/text` và `/api/analyze/media` giữ nguyên giao thức hiện tại.
 Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn.
@@ -148,7 +152,8 @@ sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào
 LLM hiện tại vẫn trả kết quả API cuối cùng; PhoBERT không tự nâng/hạ điểm rủi ro và không thay thế LLM.
 Nếu dịch vụ PhoBERT lỗi hoặc timeout, server tiếp tục đường phân tích AI hiện có và trả
 `phobert_status=unavailable`; không biến lỗi thành kết quả BENIGN. `GET /health` và `/admin/ai-status`
-có trạng thái cấu hình PhoBERT.
+có trạng thái cấu hình và khả năng kết nối thực tế của PhoBERT; `available=true` chỉ khi dịch vụ từ xa báo
+đã nạp đúng mô hình NEW_1307 V5 FP32. Chỉ có URL và API key chưa được xem là dịch vụ sẵn sàng.
 
 **Quyền riêng tư:** khi bật kết nối này, transcript đã được người dùng cho phép phân tích sẽ được gửi thêm tới
 dịch vụ PhoBERT từ xa. Dịch vụ mẫu chỉ xử lý trong bộ nhớ và không ghi transcript xuống đĩa. Chỉ dùng URL HTTPS,
