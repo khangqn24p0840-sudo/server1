@@ -2284,7 +2284,7 @@ def call_phobert_assist(messages):
         raise RuntimeError("PHOBERT_URL từ xa phải dùng HTTPS.")
 
     payload = json.dumps({"messages": messages}, ensure_ascii=False).encode("utf-8")
-    if len(payload) > 12 * 1024:
+    if len(payload) > 40 * 1024:
         raise RuntimeError("Yêu cầu PhoBERT vượt giới hạn kích thước.")
 
     req = urllib.request.Request(
