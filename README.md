@@ -178,7 +178,10 @@ Chỉ điền URL/key không có nghĩa mô hình đã chạy.
 Dịch vụ suy luận cung cấp `POST /predict` và `GET /health`. File `phobert_inference_service.py` trong repository
 là dịch vụ riêng; cài các thư viện trong `requirements-phobert.txt`, đặt `PHOBERT_MODEL_DIR` trỏ tới thư mục
 checkpoint FP32 có `best_model.pt`, `model_config.json`, `config.json` và tokenizer; đặt
-`PHOBERT_VNCORENLP_DIR` tới thư mục VnCoreNLP đã cài Java. Dịch vụ yêu cầu `PHOBERT_API_KEY` giống khóa ở server.
+`PHOBERT_VNCORENLP_DIR` tới thư mục VnCoreNLP đã cài Java. Tiến trình suy luận cũng tự đọc file `.env`
+đặt cạnh script (hoặc nhận biến môi trường do hệ điều hành/container cấp); `PHOBERT_API_KEY` phải giống
+khóa ở server Flask. Các biến `PHOBERT_MODEL_DIR`, `PHOBERT_VNCORENLP_DIR`, `PHOBERT_HOST`,
+`PHOBERT_PORT` và `PHOBERT_THREADS` được dùng bởi tiến trình suy luận, không phải Flask server.
 
 Ví dụ thư mục checkpoint:
 `PhoBERT_Merged_1307_V5_MessageLocal_Run1/` — **không dùng** thư mục INT8 hoặc Selective INT8.
