@@ -40,7 +40,7 @@ PORT = int(os.environ.get("PHOBERT_PORT", "8765"))
 THREADS = max(1, min(4, int(os.environ.get("PHOBERT_THREADS", "2"))))
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 _runner = None
 _runner_lock = threading.Lock()
 
