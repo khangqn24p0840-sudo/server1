@@ -149,6 +149,13 @@ DEEPFAKEBENCH_URL = os.environ.get("DEEPFAKEBENCH_URL", "").strip()
 DEEPFAKEBENCH_API_KEY = os.environ.get("DEEPFAKEBENCH_API_KEY", "").strip()
 DEEPFAKEBENCH_MODEL = os.environ.get("DEEPFAKEBENCH_MODEL", "ftcn").strip().lower() or "ftcn"
 DEEPFAKEBENCH_TIMEOUT_SEC = max(3, min(60, int(os.environ.get("DEEPFAKEBENCH_TIMEOUT_SEC", "25"))))
+
+# Optional remote PhoBERT NEW_1307 V5 FP32 auxiliary inference service.
+# Keep the heavy PyTorch runtime off the lightweight Flask/API server.
+PHOBERT_URL = os.environ.get("PHOBERT_URL", "").strip().rstrip("/")
+PHOBERT_API_KEY = os.environ.get("PHOBERT_API_KEY", "").strip()
+PHOBERT_TIMEOUT_SEC = max(3, min(45, int(os.environ.get("PHOBERT_TIMEOUT_SEC", "20"))))
+PHOBERT_MODEL_NAME = "NEW_1307_V5_FP32"
 MAX_VIDEO_FRAMES = 16
 MIN_VIDEO_FRAMES = 8
 MAX_VIDEO_FRAME_BYTES = 250 * 1024
@@ -537,6 +544,11 @@ def health():
             "model": DEEPFAKEBENCH_MODEL,
             "mode": "deepfakebench_remote" if DEEPFAKEBENCH_URL else "not_configured",
         },
+        phobert_ai={
+            "configured": bool(PHOBERT_URL and PHOBERT_API_KEY),
+            "model": PHOBERT_MODEL_NAME,
+            "mode": "remote_auxiliary" if PHOBERT_URL and PHOBERT_API_KEY else "disabled",
+        },
     )
 
 
@@ -561,6 +573,11 @@ def admin_ai_status():
         ai_service=provider_status,
         gemini=provider_status,  # legacy alias for older admin pages
         media_ai={"configured": provider_is_configured()},
+        phobert_ai={
+            "configured": bool(PHOBERT_URL and PHOBERT_API_KEY),
+            "model": PHOBERT_MODEL_NAME,
+            "mode": "remote_auxiliary" if PHOBERT_URL and PHOBERT_API_KEY else "disabled",
+        },
         monitor_chat=usage["monitor"],
         normal_chat=usage["chat"],
         ml_model={"available": MODEL_PATH.is_file(),
@@ -2253,6 +2270,112 @@ def normalize_conversation_analysis(raw):
     }
 
 
+def call_phobert_assist(messages):
+    """Call the optional remote NEW_1307 V5 FP32 service; never store transcripts."""
+    if not PHOBERT_URL:
+        return None
+    if not PHOBERT_API_KEY:
+        raise RuntimeError("PHOBERT_API_KEY chưa được cấu hình.")
+
+    parsed = urlparse(PHOBERT_URL)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        raise RuntimeError("PHOBERT_URL không hợp lệ.")
+    if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise RuntimeError("PHOBERT_URL từ xa phải dùng HTTPS.")
+
+    payload = json.dumps({"messages": messages}, ensure_ascii=False).encode("utf-8")
+    if len(payload) > 12 * 1024:
+        raise RuntimeError("Yêu cầu PhoBERT vượt giới hạn kích thước.")
+
+    req = urllib.request.Request(
+        PHOBERT_URL + "/predict",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + PHOBERT_API_KEY,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=PHOBERT_TIMEOUT_SEC) as response:
+        raw = response.read(128 * 1024 + 1)
+    if len(raw) > 128 * 1024:
+        raise RuntimeError("Phản hồi PhoBERT vượt giới hạn.")
+    parsed_result = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed_result, dict) or parsed_result.get("model") != PHOBERT_MODEL_NAME:
+        raise RuntimeError("Phản hồi không đúng mô hình NEW_1307 V5 FP32.")
+
+    conversation = parsed_result.get("conversation")
+    message_results = parsed_result.get("messages")
+    if not isinstance(conversation, dict) or not isinstance(message_results, list):
+        raise RuntimeError("Phản hồi PhoBERT thiếu dữ liệu hội thoại.")
+    if len(message_results) != len(messages):
+        raise RuntimeError("Số dự đoán PhoBERT không khớp số tin nhắn.")
+
+    allowed_risks = {"SCAM_LIKELY", "BENIGN", "UNCERTAIN"}
+    allowed_labels = {
+        "MULTI_TURN_ESCALATION", "SINGLE_DIRECT_REQUEST", "REPORT_ONLY",
+        "SAFETY_DISCUSSION", "NORMAL_CONVERSATION", "INSUFFICIENT_CONTEXT",
+    }
+    risk = conversation.get("risk")
+    label = conversation.get("label")
+    if not isinstance(risk, dict) or risk.get("value") not in allowed_risks:
+        raise RuntimeError("Nhãn rủi ro PhoBERT không hợp lệ.")
+    if not isinstance(label, dict) or label.get("value") not in allowed_labels:
+        raise RuntimeError("Nhãn hội thoại PhoBERT không hợp lệ.")
+
+    compact_messages = []
+    allowed_intents = {
+        "DIRECT_REQUEST", "INDIRECT_REQUEST", "REPORTING", "SAFETY_ADVICE",
+        "QUESTION", "NEUTRAL", "FRAGMENT_CONTEXT",
+    }
+    allowed_actions = {
+        "OTP", "TRANSFER_MONEY", "PASSWORD", "IDENTITY", "INSTALL_APP",
+        "CLICK_LINK", "SHARE_SCREEN", "NONE", "OTHER",
+    }
+    allowed_flags = {"contains_quote", "trust_building", "secrecy", "pressure", "blocks_verification"}
+    for index, item in enumerate(message_results):
+        if not isinstance(item, dict):
+            raise RuntimeError("Dự đoán tin nhắn PhoBERT không hợp lệ.")
+        intent = item.get("intent")
+        action = item.get("target_action")
+        flags = item.get("flags")
+        if intent not in allowed_intents or action not in allowed_actions or not isinstance(flags, dict):
+            raise RuntimeError("Nhãn tin nhắn PhoBERT không hợp lệ.")
+        clean_flags = {}
+        for name in allowed_flags:
+            try:
+                number = float(flags.get(name))
+            except (TypeError, ValueError):
+                raise RuntimeError("Xác suất cờ PhoBERT không hợp lệ.")
+            if not math.isfinite(number) or number < 0 or number > 1:
+                raise RuntimeError("Xác suất cờ PhoBERT ngoài phạm vi.")
+            clean_flags[name] = round(number, 4)
+        compact_messages.append({
+            "index": index + 1,
+            "intent": intent,
+            "target_action": action,
+            "flags": clean_flags,
+        })
+
+    def safe_confidence(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return round(number, 4) if math.isfinite(number) and 0 <= number <= 1 else None
+
+    return {
+        "model": PHOBERT_MODEL_NAME,
+        "conversation": {
+            "label": label["value"],
+            "label_confidence": safe_confidence(label.get("confidence")),
+            "risk": risk["value"],
+            "risk_confidence": safe_confidence(risk.get("confidence")),
+        },
+        "messages": compact_messages,
+    }
+
+
 @app.post("/api/monitor/conversation")
 @auth
 def monitor_conversation_api():
@@ -2282,6 +2405,7 @@ def monitor_conversation_api():
         raise ApiError("Bộ nhớ ngữ cảnh vượt giới hạn cho phép.")
 
     lines = []
+    phobert_messages = []
     total_chars = 0
     last_message_timestamp = 0
     for index, item in enumerate(incoming):
@@ -2334,6 +2458,11 @@ def monitor_conversation_api():
             "observed_at": observed_at,
             "text": content,
         }, ensure_ascii=False))
+        phobert_messages.append({
+            "sender_role": sender_role,
+            "message_timestamp": message_timestamp,
+            "text": content,
+        })
 
     if not lines:
         raise ApiError("Không có nội dung hội thoại hợp lệ.")
@@ -2378,6 +2507,31 @@ def monitor_conversation_api():
         "<previous_memory>\n" + json.dumps(previous_memory, ensure_ascii=False) +
         "\n</previous_memory>\n<new_messages_jsonl>\n" + "\n".join(lines) + "\n</new_messages_jsonl>"
     )
+
+    # PhoBERT is an auxiliary local classifier only. The existing LLM remains
+    # responsible for the final risk analysis; PhoBERT probabilities are not a verdict.
+    phobert_status = "disabled" if not PHOBERT_URL else "unavailable"
+    phobert_result = None
+    if PHOBERT_URL:
+        try:
+            phobert_result = call_phobert_assist(phobert_messages)
+            phobert_status = "available"
+        except Exception:
+            # Fail open to the existing LLM path; never turn a PhoBERT outage into BENIGN.
+            phobert_status = "unavailable"
+
+    if phobert_result is not None:
+        prompt += (
+            "\n\n<phobert_auxiliary_signals>\n"
+            + json.dumps(phobert_result, ensure_ascii=False)
+            + "\n</phobert_auxiliary_signals>\n"
+            "Đây là tín hiệu phụ từ NEW_1307 V5 FP32, không phải kết luận. "
+            "Mô hình có thể bỏ sót hoặc phân loại sai; không được sao chép nhãn máy móc. "
+            "Đối chiếu các dự đoán theo số thứ tự tin nhắn với vai trò người nói, câu trích dẫn, "
+            "yêu cầu hiện tại và diễn biến toàn hội thoại. Khi PhoBERT mâu thuẫn với bằng chứng "
+            "trong transcript, hãy giải thích sự không chắc chắn và ưu tiên bằng chứng thực tế."
+        )
+
     ai_started = time.perf_counter()
     raw = ai_generate(system, prompt, max_tokens=1400)
     normalized = normalize_conversation_analysis(raw)
@@ -2387,7 +2541,7 @@ def monitor_conversation_api():
         record_ai_status("monitor", "failure", ai_started, request_preview, reason, gemini_failure_code())
         raise ApiError("Gemini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
     record_ai_status("monitor", "success", ai_started, request_preview)
-    return jsonify(**normalized, ai=True, message_count=len(lines), last_message_timestamp=last_message_timestamp)
+    return jsonify(**normalized, ai=True, message_count=len(lines), last_message_timestamp=last_message_timestamp, phobert_status=phobert_status)
 
 
 @app.post("/api/chat")
