@@ -36,15 +36,20 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlparse
+from urllib.parse import quote, urlencode, urlparse
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 
 import jwt
+from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request, send_file
 from werkzeug.security import check_password_hash, generate_password_hash
+
+# Load optional local configuration before reading any environment settings.
+# Process/container environment variables always take precedence over .env.
+load_dotenv(dotenv_path=Path(__file__).resolve().with_name(".env"), override=False)
 
 # Thống kê AI trong bộ nhớ tiến trình và nhật ký hoạt động đã lọc dữ liệu nhạy cảm.
 SERVER_STARTED_AT = int(time.time())
@@ -156,6 +161,10 @@ PHOBERT_URL = os.environ.get("PHOBERT_URL", "").strip().rstrip("/")
 PHOBERT_API_KEY = os.environ.get("PHOBERT_API_KEY", "").strip()
 PHOBERT_TIMEOUT_SEC = max(3, min(45, int(os.environ.get("PHOBERT_TIMEOUT_SEC", "20"))))
 PHOBERT_MODEL_NAME = "NEW_1307_V5_FP32"
+
+# VirusTotal API v3: the user's URL is sent only after the app's separate opt-in.
+VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
+VIRUSTOTAL_TIMEOUT_SEC = max(3, min(20, int(os.environ.get("VIRUSTOTAL_TIMEOUT_SEC", "12"))))
 MAX_VIDEO_FRAMES = 16
 MIN_VIDEO_FRAMES = 8
 MAX_VIDEO_FRAME_BYTES = 250 * 1024
@@ -596,6 +605,7 @@ def health():
             "mode": "deepfakebench_remote" if DEEPFAKEBENCH_URL else "not_configured",
         },
         phobert_ai=phobert_status,
+        virustotal_ai={"configured": bool(VIRUSTOTAL_API_KEY), "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured"},
     )
 
 
@@ -622,6 +632,7 @@ def admin_ai_status():
         gemini=provider_status,  # legacy alias for older admin pages
         media_ai={"configured": provider_is_configured()},
         phobert_ai=phobert_status,
+        virustotal_ai={"configured": bool(VIRUSTOTAL_API_KEY), "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured"},
         monitor_chat=usage["monitor"],
         normal_chat=usage["chat"],
         ml_model={"available": MODEL_PATH.is_file(),
@@ -2740,6 +2751,201 @@ MEDIA_SYSTEM = (
 )
 
 
+
+
+
+
+# ------------------------------------------------------------------ VirusTotal URL scanning
+_VT_PENDING_SCANS = {}
+_VT_PENDING_LOCK = threading.Lock()
+_VT_PENDING_TTL_SEC = 20 * 60
+
+
+def normalize_virustotal_url(value):
+    """Validate a visible URL without fetching it or persisting its contents."""
+    raw = str(value or "").strip()
+    if raw.lower().startswith("www."):
+        raw = "https://" + raw
+    if not raw or len(raw) > 2048 or any(ord(char) < 32 or char.isspace() for char in raw):
+        raise ApiError("Đường link không hợp lệ hoặc vượt giới hạn 2.048 ký tự.")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ApiError("Chỉ hỗ trợ đường link bắt đầu bằng http:// hoặc https://.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ApiError("Không gửi đường link có thông tin đăng nhập nhúng bên trong.")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ApiError("Cổng của đường link không hợp lệ.")
+    host = parsed.hostname.rstrip(".").lower()
+    if not host or host == "localhost" or host.endswith((".local", ".internal", ".test")):
+        raise ApiError("Không gửi địa chỉ nội bộ hoặc địa chỉ thử nghiệm tới VirusTotal.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise ApiError("Không gửi địa chỉ IP riêng tư hoặc nội bộ tới VirusTotal.")
+    except ValueError:
+        # A hostname is expected here; IP parsing failure is normal for domains.
+        pass
+    return parsed._replace(fragment="").geturl()
+
+
+def virustotal_request(path, method="GET", form=None, allow_404=False):
+    """Make one bounded VirusTotal API v3 call; account for its shared public quota."""
+    if not VIRUSTOTAL_API_KEY:
+        raise ApiError("Chưa cấu hình VIRUSTOTAL_API_KEY trên server.", 503)
+    rate_limit(("virustotal_outbound_global",), 4, per=60)
+    url = "https://www.virustotal.com/api/v3" + path
+    data = urlencode(form).encode("utf-8") if form is not None else None
+    headers = {
+        "Accept": "application/json",
+        "x-apikey": VIRUSTOTAL_API_KEY,
+        "User-Agent": "ScamShieldVN/1.0",
+    }
+    if data is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=VIRUSTOTAL_TIMEOUT_SEC) as response:
+            raw = response.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            raise ApiError("Phản hồi VirusTotal vượt giới hạn kích thước.", 502)
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ApiError("VirusTotal trả về dữ liệu không hợp lệ.", 502)
+        return payload
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404 and allow_404:
+            return None
+        if exc.code == 401:
+            raise ApiError("VirusTotal từ chối API key. Hãy kiểm tra VIRUSTOTAL_API_KEY.", 503)
+        if exc.code == 403:
+            raise ApiError("VirusTotal từ chối quyền truy cập của API key.", 503)
+        if exc.code == 429:
+            raise ApiError("VirusTotal đã giới hạn tần suất hoặc hạn mức API. Hãy thử lại sau.", 429)
+        if exc.code == 400:
+            raise ApiError("VirusTotal không chấp nhận đường link cần quét.", 400)
+        app.logger.warning("VirusTotal API returned HTTP %s", exc.code)
+        raise ApiError("Dịch vụ VirusTotal tạm thời không trả được kết quả.", 502)
+    except (urllib.error.URLError, TimeoutError, socket.timeout):
+        app.logger.warning("VirusTotal API connection failed")
+        raise ApiError("Không kết nối được VirusTotal. Chưa thể kết luận đường link an toàn hay độc hại.", 502)
+    except (ValueError, json.JSONDecodeError):
+        app.logger.warning("VirusTotal API returned invalid JSON")
+        raise ApiError("VirusTotal trả về dữ liệu không đọc được.", 502)
+
+
+def virustotal_stats_result(stats):
+    if not isinstance(stats, dict):
+        return None
+    safe = {}
+    for name in ("malicious", "suspicious", "harmless", "undetected", "timeout"):
+        try:
+            value = int(stats.get(name, 0) or 0)
+        except (TypeError, ValueError):
+            value = 0
+        safe[name] = max(0, min(value, 10000))
+    if sum(safe.values()) <= 0:
+        return None
+    if safe["malicious"] > 0:
+        verdict = "malicious"
+    elif safe["suspicious"] > 0:
+        verdict = "suspicious"
+    else:
+        verdict = "no_detection"
+    return {
+        "verdict": verdict,
+        "malicious": safe["malicious"],
+        "suspicious": safe["suspicious"],
+        "harmless": safe["harmless"],
+        "undetected": safe["undetected"],
+    }
+
+
+def virustotal_result_from_report(payload, report_kind="url"):
+    data = payload.get("data") if isinstance(payload, dict) else None
+    attrs = data.get("attributes") if isinstance(data, dict) else None
+    if not isinstance(attrs, dict):
+        return None
+    stats = attrs.get("last_analysis_stats") if report_kind == "url" else attrs.get("stats")
+    result = virustotal_stats_result(stats)
+    if result is not None:
+        result["analysis_status"] = "completed"
+    return result
+
+
+def virustotal_pending_result():
+    return {
+        "verdict": "pending",
+        "malicious": 0,
+        "suspicious": 0,
+        "message": "VirusTotal đang phân tích đường link; chưa có kết luận cuối cùng.",
+        "analysis_status": "queued",
+    }
+
+
+@app.post("/api/scan/url")
+@auth
+def scan_url_api():
+    """Submit/check a user-consented visible URL with VirusTotal without storing its raw value."""
+    if not VIRUSTOTAL_API_KEY:
+        raise ApiError("Chưa cấu hình VIRUSTOTAL_API_KEY trên server.", 503)
+    request_data = body()
+    if request_data.get("consent") is False:
+        raise ApiError("Người dùng chưa đồng ý gửi đường link tới VirusTotal.", 403)
+    rate_limit(("virustotal_user", g.user["id"]), 4, per=60)
+
+    scan_url = normalize_virustotal_url(request_data.get("url"))
+    url_id = base64.urlsafe_b64encode(scan_url.encode("utf-8")).decode("ascii").rstrip("=")
+    # Use only a one-way digest as the short-lived in-memory pending-job key.
+    url_fingerprint = hashlib.sha256(scan_url.encode("utf-8")).hexdigest()
+    pending_key = (int(g.user["id"]), url_fingerprint)
+    now = time.time()
+
+    with _VT_PENDING_LOCK:
+        expired = [key for key, value in _VT_PENDING_SCANS.items() if value.get("expires_at", 0) <= now]
+        for key in expired:
+            _VT_PENDING_SCANS.pop(key, None)
+        pending = _VT_PENDING_SCANS.get(pending_key)
+
+    if pending:
+        analysis_id = str(pending.get("analysis_id", ""))[:200]
+        if not analysis_id:
+            with _VT_PENDING_LOCK:
+                _VT_PENDING_SCANS.pop(pending_key, None)
+            pending = None
+        else:
+            analysis_path = "/analyses/" + quote(analysis_id, safe="")
+            analysis = virustotal_request(analysis_path, allow_404=True)
+            if analysis is not None:
+                data = analysis.get("data") or {}
+                attrs = data.get("attributes") or {}
+                status = str(attrs.get("status") or "").lower()
+                result = virustotal_result_from_report(analysis, report_kind="analysis")
+                if result is not None and status == "completed":
+                    with _VT_PENDING_LOCK:
+                        _VT_PENDING_SCANS.pop(pending_key, None)
+                    return jsonify(**result)
+            return jsonify(**virustotal_pending_result())
+
+    # Prefer an existing public report. Only submit a new scan when no report exists.
+    report = virustotal_request("/urls/" + quote(url_id, safe=""), allow_404=True)
+    if report is not None:
+        result = virustotal_result_from_report(report, report_kind="url")
+        if result is not None:
+            return jsonify(**result)
+
+    submitted = virustotal_request("/urls", method="POST", form={"url": scan_url})
+    data = submitted.get("data") if isinstance(submitted, dict) else None
+    analysis_id = str(data.get("id", "")).strip() if isinstance(data, dict) else ""
+    if not analysis_id or len(analysis_id) > 200:
+        raise ApiError("VirusTotal đã nhận yêu cầu nhưng không trả mã phân tích hợp lệ.", 502)
+    with _VT_PENDING_LOCK:
+        _VT_PENDING_SCANS[pending_key] = {
+            "analysis_id": analysis_id,
+            "expires_at": time.time() + _VT_PENDING_TTL_SEC,
+        }
+    return jsonify(**virustotal_pending_result())
 
 
 # ----------------------------------------------------------------- VietQR bank verification
