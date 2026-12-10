@@ -5,10 +5,16 @@ danh sách số lừa đảo cộng đồng, thống kê ẩn danh (chỉ khi ng
 
 ## 1. Chạy thử trên máy (không cần Docker)
 
-    pip install -r requirements.txt
-    export ADMIN_KEY=chuoi-bi-mat-cua-ban
-    python server.py            # chạy ở http://localhost:8000
-    curl http://localhost:8000/health
+    # Windows PowerShell
+    Copy-Item .env.example .env
+    # Mở .env, điền OPENROUTER_API_KEY và ADMIN_KEY (các key khác là tùy chọn)
+    python -m venv .venv
+    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+    .\.venv\Scripts\python.exe server.py
+
+    # macOS/Linux: cp .env.example .env; python -m pip install -r requirements.txt; python server.py
+
+    # Kiểm tra: mở http://localhost:8000/health
 
 ## 2. App yêu cầu HTTPS, chọn một cách
 
@@ -21,7 +27,8 @@ Lệnh sẽ in ra một địa chỉ dạng `https://xxxx.trycloudflare.com`. D�
 
 **B. Chạy lâu dài trên VPS** (có tên miền trỏ về VPS):
 
-    cp .env.example .env        # cấu hình GEMINI_API_KEY và ADMIN_KEY
+    cp .env.example .env        # cấu hình OPENROUTER_API_KEY và ADMIN_KEY
+    # nếu cần: thêm VIRUSTOTAL_API_KEY, PHOBERT_URL và PHOBERT_API_KEY
     # sửa tên miền trong Caddyfile
     docker compose up -d --build
 
@@ -61,7 +68,7 @@ OpenRouter tự chọn model miễn phí phù hợp với loại đầu vào, ba
 
 Trên Windows có thể dùng `chay-openrouter.ps1` cùng thư mục `server.py`; launcher hỏi OpenRouter API Key và Admin Key ở chế độ ẩn rồi chạy server. File này không ghi đè `chay.ps1` hiện tại.
 
-Cấu hình hai biến trong môi trường chạy server hoặc file `.env` riêng trên máy chủ:
+Cấu hình hai biến trong file `.env` ở cùng thư mục với `server.py` hoặc trong môi trường chạy server:
 
 ```env
 AI_PROVIDER=openrouter
@@ -75,6 +82,31 @@ sang model trả phí. OpenRouter tự thực hiện định tuyến nhà cung c
 
 `GEMINI_API_KEY`, `GEMINI_MODEL` và `GEMINI_FALLBACK_MODEL` vẫn được giữ cho trường hợp quản trị viên chủ động
 chọn `AI_PROVIDER=gemini`. Chúng **không được gọi tự động** khi `AI_PROVIDER=openrouter`, kể cả khi thiếu OpenRouter Key.
+
+Server tự nạp file `.env` bằng `python-dotenv` khi chạy trực tiếp. Biến môi trường do hệ điều hành/Docker đặt
+được ưu tiên hơn giá trị trong file. File `.env` nằm trong `.gitignore`; chỉ commit `.env.example`, không commit
+file chứa API key thật. Launcher Windows `chay-openrouter.ps1` tự tạo `.env` từ mẫu nếu chưa có.
+
+### Quét URL trong chat qua VirusTotal
+
+Android chỉ gửi URL khi người dùng đã bật riêng quyền VirusTotal và đã đăng nhập. Server cung cấp
+`POST /api/scan/url` (Bearer token), nhận `{"url":"https://example.com/path"}` và dùng
+`VIRUSTOTAL_API_KEY` ở phía server; không nhúng khóa vào APK.
+
+```env
+VIRUSTOTAL_API_KEY=KHOA_VIRUSTOTAL_CUA_BAN
+VIRUSTOTAL_TIMEOUT_SEC=12
+```
+
+Server dùng API v3: trước tiên lấy báo cáo URL đã có; nếu chưa có thì gửi URL để phân tích và trả
+`verdict="pending"`. Bản Android trên nhánh thử nghiệm tự kiểm tra lại một lần sau 10 giây; server giữ
+mã phân tích cùng fingerprint URL trong bộ nhớ tạm để truy xuất kết quả. Không lưu URL thô vào SQLite,
+dashboard hoặc log. Giới hạn toàn server tối đa 4 lời gọi VirusTotal/phút để tránh vượt quota API công khai.
+
+**Lưu ý quyền riêng tư:** VirusTotal cho biết IoC được gửi hoặc truy vấn qua API có thể được thêm vào
+tập dữ liệu VirusTotal và chia sẻ với cộng đồng. Không gửi link chứa mã đăng nhập, token phiên, OTP,
+email cá nhân hoặc thông tin riêng tư. App có bộ lọc URL nhạy cảm và công tắc đồng ý riêng; người dùng
+có thể tắt tính năng này. Kết quả "chưa phát hiện" không chứng minh URL chắc chắn an toàn.
 
 ### API phân tích ngữ cảnh hội thoại
 
@@ -137,6 +169,11 @@ PHOBERT_URL=https://URL-HTTPS-CUA-DICH-VU-PHOBERT
 PHOBERT_API_KEY=CHUOI_BI_MAT_DAI_NGAU_NHIEN
 PHOBERT_TIMEOUT_SEC=20
 ```
+Phần gọi PhoBERT đã được nối trong `POST /api/monitor/conversation`: khi hai biến URL/key hợp lệ,
+server gửi cùng nhóm tin nhắn tới `/predict`, kiểm tra nhãn/phản hồi rồi mới thêm các dự đoán thành
+tín hiệu phụ trong prompt OpenRouter/Gemini. LLM vẫn là thành phần trả kết quả cuối. `/health` và
+`/admin/ai-status` báo `phobert_ai.available=true` chỉ khi dịch vụ xác nhận đúng mô hình đã nạp.
+Chỉ điền URL/key không có nghĩa mô hình đã chạy.
 
 Dịch vụ suy luận cung cấp `POST /predict` và `GET /health`. File `phobert_inference_service.py` trong repository
 là dịch vụ riêng; cài các thư viện trong `requirements-phobert.txt`, đặt `PHOBERT_MODEL_DIR` trỏ tới thư mục
