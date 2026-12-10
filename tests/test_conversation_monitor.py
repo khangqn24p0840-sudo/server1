@@ -222,14 +222,21 @@ class ConversationMonitorApiTests(unittest.TestCase):
     def setUp(self):
         server._hits.clear()
 
-    def register(self):
+    def register(self, enable_monitor=True):
         email = f"monitor-{uuid.uuid4().hex[:8]}@example.test"
         response = self.client.post(
             "/api/register",
             json={"email": email, "password": "test-password-123", "username": "Monitor"},
         )
         self.assertEqual(response.status_code, 200, response.get_json())
-        return {"Authorization": "Bearer " + response.get_json()["token"]}
+        headers = {"Authorization": "Bearer " + response.get_json()["token"]}
+        if enable_monitor:
+            consent = self.client.post(
+                "/api/monitor/consent", json={"enabled": True}, headers=headers
+            )
+            self.assertEqual(consent.status_code, 200, consent.get_json())
+            self.assertTrue(consent.get_json()["enabled"])
+        return headers
 
     def test_requires_authentication(self):
         response = self.client.post(
@@ -237,6 +244,42 @@ class ConversationMonitorApiTests(unittest.TestCase):
             json={"messages": [{"sender": "A", "text": "Xin chào", "timestamp": 1000}]},
         )
         self.assertIn(response.status_code, (401, 403))
+
+    def test_consent_endpoint_requires_authentication(self):
+        response = self.client.post("/api/monitor/consent", json={"enabled": True})
+        self.assertEqual(response.status_code, 401)
+
+    def test_monitoring_requires_opt_in_and_revocation_blocks_analysis(self):
+        headers = self.register(enable_monitor=False)
+        payload = {"messages": [{"sender": "A", "text": "Xin chào", "timestamp": 1000}]}
+        with patch.object(server, "ai_generate") as ai_call:
+            blocked = self.client.post("/api/monitor/conversation", json=payload, headers=headers)
+        self.assertEqual(blocked.status_code, 403)
+        ai_call.assert_not_called()
+
+        enabled = self.client.post(
+            "/api/monitor/consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(enabled.status_code, 200)
+        self.assertTrue(enabled.get_json()["enabled"])
+        disabled = self.client.post(
+            "/api/monitor/consent", json={"enabled": False}, headers=headers
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertFalse(disabled.get_json()["enabled"])
+        with patch.object(server, "ai_generate") as ai_call:
+            blocked_again = self.client.post(
+                "/api/monitor/conversation", json=payload, headers=headers
+            )
+        self.assertEqual(blocked_again.status_code, 403)
+        ai_call.assert_not_called()
+
+    def test_consent_endpoint_rejects_non_boolean_enabled(self):
+        headers = self.register(enable_monitor=False)
+        response = self.client.post(
+            "/api/monitor/consent", json={"enabled": "true"}, headers=headers
+        )
+        self.assertEqual(response.status_code, 400)
 
     def test_endpoint_calls_gemini_and_returns_bounded_result(self):
         headers = self.register()
@@ -257,8 +300,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [
-                    {"sender": "Bạn", "text": "Mình đang tìm hiểu việc online", "sender_role": "SELF", "sender_confidence": 0.91, "source": "accessibility", "timestamp": None, "observed_at": 1000},
-                    {"sender": "Người trò chuyện", "text": "Nạp tiền để kích hoạt", "sender_role": "OTHER", "sender_confidence": 0.88, "source": "accessibility", "timestamp": None, "observed_at": 2000},
+                    {"sender": "Bạn", "text": "Mình đang tìm hiểu việc online", "sender_role": "SELF", "sender_confidence": 0.91, "source": "screen", "timestamp": None, "observed_at": 1000},
+                    {"sender": "Người trò chuyện", "text": "Nạp tiền để kích hoạt", "sender_role": "OTHER", "sender_confidence": 0.88, "source": "social", "timestamp": None, "observed_at": 2000},
                 ]},
                 headers=headers,
             )
@@ -277,6 +320,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
         self.assertIn('"sender_role": "OTHER"', prompt)
         self.assertIn('"message_timestamp": null', prompt)
         self.assertIn('"observed_at": 2000', prompt)
+        self.assertIn('"source": "accessibility"', prompt)
+        self.assertIn('"source": "notification"', prompt)
         gemini_call.assert_called_once()
 
     def test_endpoint_receives_previous_memory_and_returns_updated_memory(self):
@@ -386,6 +431,58 @@ class ConversationMonitorApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
 
 
+class PhoBERTHealthTests(unittest.TestCase):
+    def test_health_distinguishes_configured_service_from_loaded_model(self):
+        server.app.config.update(TESTING=True)
+        client = server.app.test_client()
+        payload = {"ok": True, "model": "NEW_1307_V5_FP32", "loaded": True}
+        import io
+        with patch.multiple(
+            server,
+            PHOBERT_URL="https://phobert-test.example",
+            PHOBERT_API_KEY="x" * 40,
+            PHOBERT_TIMEOUT_SEC=5,
+        ), patch.object(
+            server.urllib.request,
+            "urlopen",
+            return_value=io.BytesIO(json.dumps(payload).encode("utf-8")),
+        ):
+            response = client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        status = response.get_json()["phobert_ai"]
+        self.assertTrue(status["configured"])
+        self.assertTrue(status["available"])
+        self.assertTrue(status["loaded"])
+        self.assertEqual(status["mode"], "remote_auxiliary")
+
+    def test_health_reports_unavailable_when_service_is_not_reachable(self):
+        server.app.config.update(TESTING=True)
+        client = server.app.test_client()
+        with patch.multiple(
+            server,
+            PHOBERT_URL="https://phobert-test.example",
+            PHOBERT_API_KEY="x" * 40,
+            PHOBERT_TIMEOUT_SEC=5,
+        ), patch.object(
+            server.urllib.request, "urlopen", side_effect=server.urllib.error.URLError("offline")
+        ):
+            response = client.get("/health")
+        status = response.get_json()["phobert_ai"]
+        self.assertTrue(status["configured"])
+        self.assertFalse(status["available"])
+        self.assertEqual(status["mode"], "unavailable")
+
+    def test_health_marks_phobert_disabled_without_configuration(self):
+        server.app.config.update(TESTING=True)
+        client = server.app.test_client()
+        with patch.multiple(server, PHOBERT_URL="", PHOBERT_API_KEY=""):
+            response = client.get("/health")
+        status = response.get_json()["phobert_ai"]
+        self.assertFalse(status["configured"])
+        self.assertFalse(status["available"])
+        self.assertEqual(status["mode"], "disabled")
+
+
 class AiActivityHistoryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -436,6 +533,10 @@ class AiActivityHistoryTests(unittest.TestCase):
         )
         self.assertEqual(registered.status_code, 200, registered.get_json())
         headers = {"Authorization": "Bearer " + registered.get_json()["token"]}
+        consent = self.client.post(
+            "/api/monitor/consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(consent.status_code, 200, consent.get_json())
         with patch.object(server, "GEMINI_API_KEY", ""):
             response = self.client.post(
                 "/api/monitor/conversation",

@@ -1,0 +1,5 @@
+# Install PyTorch separately for the host/Colab runtime using the official selector.
+Flask>=3.0
+transformers>=4.45
+sentencepiece>=0.2
+py-vncorenlp>=0.1.4
