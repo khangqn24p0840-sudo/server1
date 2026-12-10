@@ -3,6 +3,18 @@
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
+# Create a private local .env file from the safe template when it is missing.
+# The real .env is gitignored and must never be committed.
+$envFile = Join-Path $PSScriptRoot ".env"
+$envExample = Join-Path $PSScriptRoot ".env.example"
+if (-not (Test-Path -LiteralPath $envFile)) {
+    if (-not (Test-Path -LiteralPath $envExample)) {
+        throw "Khong tim thay .env.example."
+    }
+    Copy-Item -LiteralPath $envExample -Destination $envFile
+    Write-Host "Da tao .env tu .env.example. Hay dien VIRUSTOTAL_API_KEY va PHOBERT_URL/PHOBERT_API_KEY neu muon bat hai dich vu nay." -ForegroundColor Yellow
+}
+
 function Convert-SecureStringToPlainText([System.Security.SecureString]$Value) {
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Value)
     try {
