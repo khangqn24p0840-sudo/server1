@@ -136,6 +136,9 @@ AI_PROVIDER = os.environ.get("AI_PROVIDER", "groq").strip().lower()
 AI_FALLBACK_PROVIDER = os.environ.get("AI_FALLBACK_PROVIDER", "auto").strip().lower()
 AI_TIMEOUT_SEC = max(5, min(60, int(os.environ.get("AI_TIMEOUT_SEC", "30"))))
 
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.1-sol").strip()
+
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 ANTHROPIC_API_KEY = (
@@ -529,19 +532,29 @@ def normalize_number(raw):
 
 
 # ----------------------------------------------------------------- tài khoản
-AI_PROVIDER_NAMES = {"groq", "claude", "openrouter", "gemini"}
+AI_PROVIDER_ALIASES = {"chatgpt": "openai"}
+AI_PROVIDER_NAMES = {"openai", "groq", "claude", "openrouter", "gemini"}
+
+
+def normalize_ai_provider(provider):
+    """Normalize friendly provider aliases to canonical API identifiers."""
+    name = str(provider or "").strip().lower()
+    return AI_PROVIDER_ALIASES.get(name, name)
 
 
 def resolve_fallback_provider():
-    """Resolve a configurable fallback; 'auto' pairs Groq and Claude."""
-    primary = str(AI_PROVIDER or "").strip().lower()
-    configured = str(AI_FALLBACK_PROVIDER or "auto").strip().lower()
+    """Resolve configured fallback; auto selects an independent provider for the primary."""
+    primary = normalize_ai_provider(AI_PROVIDER)
+    configured = normalize_ai_provider(AI_FALLBACK_PROVIDER or "auto")
     if configured == "auto":
-        if primary == "groq":
-            return "claude"
-        if primary == "claude":
-            return "groq"
-        return None
+        automatic_pairs = {
+            "openai": "groq",
+            "groq": "claude",
+            "claude": "groq",
+            "openrouter": "gemini",
+            "gemini": "openrouter",
+        }
+        return automatic_pairs.get(primary)
     if configured in AI_PROVIDER_NAMES and configured != primary:
         return configured
     return None
@@ -549,34 +562,37 @@ def resolve_fallback_provider():
 
 def provider_api_key(provider):
     return {
+        "openai": OPENAI_API_KEY,
         "groq": GROQ_API_KEY,
         "claude": ANTHROPIC_API_KEY,
         "openrouter": OPENROUTER_API_KEY,
         "gemini": GEMINI_API_KEY,
-    }.get(str(provider or "").strip().lower(), "")
+    }.get(normalize_ai_provider(provider), "")
 
 
 def provider_key_name(provider):
     return {
+        "openai": "OPENAI_API_KEY",
         "groq": "GROQ_API_KEY",
         "claude": "ANTHROPIC_API_KEY",
         "openrouter": "OPENROUTER_API_KEY",
         "gemini": "GEMINI_API_KEY",
-    }.get(str(provider or "").strip().lower(), "AI_PROVIDER")
+    }.get(normalize_ai_provider(provider), "AI_PROVIDER")
 
 
 def provider_model_name(provider):
     return {
+        "openai": OPENAI_MODEL,
         "groq": GROQ_MODEL,
         "claude": CLAUDE_MODEL,
         "openrouter": OPENROUTER_MODEL,
         "gemini": GEMINI_MODEL,
-    }.get(str(provider or "").strip().lower())
+    }.get(normalize_ai_provider(provider))
 
 
 def configured_ai_provider():
-    """Return the provider that can currently serve requests, including configured failover."""
-    primary = str(AI_PROVIDER or "").strip().lower()
+    """Return the canonical provider that can serve requests, including configured failover."""
+    primary = normalize_ai_provider(AI_PROVIDER)
     if primary in AI_PROVIDER_NAMES and provider_api_key(primary):
         return primary
     fallback = resolve_fallback_provider()
@@ -662,7 +678,7 @@ def health():
         ai=provider_is_configured(),
         ai_provider=provider,
         ai_model=configured_ai_model(),
-        ai_primary_provider=AI_PROVIDER,
+        ai_primary_provider=normalize_ai_provider(AI_PROVIDER),
         ai_fallback_provider=resolve_fallback_provider(),
         media_ai=provider_is_configured(),
         deepfake_ai={
@@ -694,7 +710,7 @@ def admin_ai_status():
             latest[1].get("last_model") or configured_ai_model()
             if latest[1] else configured_ai_model()
         ),
-        "primary_provider": AI_PROVIDER,
+        "primary_provider": normalize_ai_provider(AI_PROVIDER),
         "primary_configured": bool(provider_api_key(AI_PROVIDER)),
         "fallback_provider": resolve_fallback_provider(),
         "fallback_configured": bool(provider_api_key(resolve_fallback_provider())),
@@ -1972,6 +1988,127 @@ def admin_dashboard():
                    week={k: sum(series[k][-7:]) for k in ("users", "posts", "comments")})
 
 
+# ------------------------------------------------------------------ AI: OpenAI Responses API
+def openai_generate(system, content, max_tokens=700):
+    """Generate with OpenAI's Responses API; chatgpt is an alias for this provider."""
+    set_gemini_failure(None, None)
+    _GEMINI_LOCAL.provider_used = "openai"
+    _GEMINI_LOCAL.model_used = OPENAI_MODEL
+    if not OPENAI_API_KEY:
+        set_gemini_failure("Chưa cấu hình OPENAI_API_KEY trên server.")
+        return None
+    if not OPENAI_MODEL or not re.fullmatch(r"[A-Za-z0-9._-]+", OPENAI_MODEL):
+        set_gemini_failure("Tên model OpenAI không hợp lệ.")
+        return None
+
+    input_content = []
+    if isinstance(content, list):
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "text" and item.get("text"):
+                input_content.append({
+                    "type": "input_text",
+                    "text": str(item["text"])[:MAX_TEXT],
+                })
+            elif item.get("type") == "image":
+                source = item.get("source") or {}
+                if source.get("type") == "base64" and source.get("data"):
+                    mime = str(source.get("media_type") or "image/jpeg").lower()
+                    if mime not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+                        set_gemini_failure("OpenAI không hỗ trợ định dạng ảnh này.")
+                        return None
+                    input_content.append({
+                        "type": "input_image",
+                        "image_url": "data:" + mime + ";base64," + str(source["data"]),
+                        "detail": "auto",
+                    })
+        if not input_content:
+            set_gemini_failure("Yêu cầu gửi OpenAI không có nội dung hợp lệ.")
+            return None
+    else:
+        input_content = [{
+            "type": "input_text",
+            "text": str(content)[:MAX_TEXT * 3],
+        }]
+
+    payload = {
+        "model": OPENAI_MODEL,
+        "instructions": str(system)[:12000],
+        "input": [{"role": "user", "content": input_content}],
+        "max_output_tokens": max(128, min(int(max_tokens), 4096)),
+        "store": False,
+    }
+    if re.search(r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)", str(system)):
+        payload["text"] = {"format": {"type": "json_object"}}
+
+    req = urllib.request.Request(
+        "https://api.openai.com/v1/responses",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + OPENAI_API_KEY,
+        },
+        method="POST",
+    )
+    reasons = {
+        400: "OpenAI không chấp nhận định dạng yêu cầu hoặc model không hỗ trợ tham số này (HTTP 400).",
+        401: "OpenAI từ chối API key (HTTP 401). Kiểm tra OPENAI_API_KEY.",
+        403: "OpenAI từ chối quyền truy cập (HTTP 403). Kiểm tra quyền dự án/API key.",
+        404: "Không tìm thấy model OpenAI đang cấu hình (HTTP 404).",
+        413: "Yêu cầu vượt kích thước dữ liệu cho phép (HTTP 413).",
+        429: "OpenAI đã giới hạn tốc độ, hạn mức hoặc số dư API (HTTP 429).",
+        500: "OpenAI gặp lỗi nội bộ (HTTP 500).",
+        502: "Cổng OpenAI gặp lỗi (HTTP 502).",
+        503: "OpenAI tạm thời quá tải (HTTP 503).",
+        504: "OpenAI phản hồi quá thời gian (HTTP 504).",
+    }
+    try:
+        with urllib.request.urlopen(req, timeout=AI_TIMEOUT_SEC) as response:
+            result = json.load(response)
+        answer = str(result.get("output_text") or "")
+        if not answer:
+            parts = []
+            for output_item in result.get("output") or []:
+                if not isinstance(output_item, dict) or output_item.get("type") != "message":
+                    continue
+                for block in output_item.get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "output_text":
+                        parts.append(str(block.get("text") or ""))
+            answer = "".join(parts)
+        _GEMINI_LOCAL.model_used = str(result.get("model") or OPENAI_MODEL)[:160]
+        if not answer.strip():
+            detail = str(result.get("incomplete_details") or result.get("status") or "")[:120]
+            set_gemini_failure(
+                "OpenAI Responses API không trả văn bản hoàn chỉnh."
+                + ((" Trạng thái: " + detail) if detail else "")
+            )
+            return None
+        return answer.strip()
+    except urllib.error.HTTPError as exc:
+        try:
+            error_body = json.loads(exc.read(1600).decode("utf-8", errors="replace"))
+        except Exception:
+            error_body = {}
+        detail = str((error_body.get("error") or {}).get("message") or "")[:180]
+        if OPENAI_API_KEY:
+            detail = detail.replace(OPENAI_API_KEY, "[API key đã ẩn]")
+        reason = reasons.get(exc.code, f"OpenAI trả lỗi HTTP {exc.code}.")
+        if detail and exc.code not in (401, 403):
+            reason += " Chi tiết: " + detail
+        set_gemini_failure(reason, exc.code)
+        app.logger.warning("OpenAI HTTP %s: %s", exc.code, detail or "provider error")
+        return None
+    except (urllib.error.URLError, TimeoutError, socket.timeout):
+        set_gemini_failure("Không kết nối được OpenAI: lỗi mạng hoặc hết thời gian chờ.")
+        app.logger.warning("OpenAI request failed: network/timeout")
+        return None
+    except (ValueError, json.JSONDecodeError):
+        set_gemini_failure("OpenAI trả dữ liệu không đọc được.")
+        app.logger.warning("OpenAI returned invalid JSON")
+        return None
+
+
 # ------------------------------------------------------------------ AI: Groq
 def groq_generate(system, content, max_tokens=700):
     """Generate with Groq's OpenAI-compatible Chat Completions API."""
@@ -2436,6 +2573,7 @@ def gemini(system, content, max_tokens=700):
 def call_ai_provider(provider, system, content, max_tokens=700):
     """Dispatch to one provider adapter."""
     adapters = {
+        "openai": openai_generate,
         "groq": groq_generate,
         "claude": claude_generate,
         "openrouter": openrouter_generate,
@@ -2450,9 +2588,9 @@ def call_ai_provider(provider, system, content, max_tokens=700):
 
 def ai_generate(system, content, max_tokens=700):
     """Call primary AI first, then the configured independent fallback on any provider failure."""
-    primary = str(AI_PROVIDER or "").strip().lower()
+    primary = normalize_ai_provider(AI_PROVIDER)
     if primary not in AI_PROVIDER_NAMES:
-        set_gemini_failure("AI_PROVIDER không hợp lệ; chọn groq, claude, openrouter hoặc gemini.")
+        set_gemini_failure("AI_PROVIDER không hợp lệ; chọn openai/chatgpt, groq, claude, openrouter hoặc gemini.")
         _GEMINI_LOCAL.provider_used = "rules"
         _GEMINI_LOCAL.model_used = None
         return None
