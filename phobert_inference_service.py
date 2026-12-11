@@ -16,6 +16,11 @@ from pathlib import Path
 import torch
 from flask import Flask, jsonify, request
 from transformers import AutoTokenizer
+from dotenv import load_dotenv
+
+# The inference process reads the same local .env template when deployed separately.
+# Explicit environment variables always take precedence.
+load_dotenv(dotenv_path=Path(__file__).resolve().with_name(".env"), override=False)
 
 from phobert_runtime.labels import (
     CONVERSATION_LABELS,

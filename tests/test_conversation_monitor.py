@@ -295,7 +295,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
             "target": "USER",
             "requested_action": "Nạp tiền để kích hoạt",
         }, ensure_ascii=False)
-        with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
              patch.object(server, "gemini", return_value=raw) as gemini_call:
             response = self.client.post(
                 "/api/monitor/conversation",
@@ -345,7 +346,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
             "behavior_patterns": ["Tạo lòng tin."],
             "open_questions": [],
         }
-        with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
              patch.object(server, "gemini", return_value=raw) as gemini_call:
             response = self.client.post(
                 "/api/monitor/conversation",
@@ -373,7 +375,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
 
     def test_endpoint_rejects_more_than_twelve_messages(self):
         headers = self.register()
-        with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"):
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", "test-gemini-key"):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [
@@ -419,7 +422,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
 
     def test_endpoint_rejects_oversized_transcript(self):
         headers = self.register()
-        with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"):
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", "test-gemini-key"):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [
@@ -537,7 +541,8 @@ class AiActivityHistoryTests(unittest.TestCase):
             "/api/monitor/consent", json={"enabled": True}, headers=headers
         )
         self.assertEqual(consent.status_code, 200, consent.get_json())
-        with patch.object(server, "GEMINI_API_KEY", ""):
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", ""):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [{"sender": "Người gửi", "text": "Nội dung thử", "timestamp": 1000}]},
@@ -589,8 +594,10 @@ class AdminAiStatusTests(unittest.TestCase):
     def test_ai_status_includes_server_clock_and_monitor_usage(self):
         server.app.config.update(TESTING=True)
         client = server.app.test_client()
+        server._GEMINI_LOCAL.provider_used = "gemini"
+        server._GEMINI_LOCAL.model_used = "gemini-test"
         server.record_ai_status("monitor", "success", server.time.perf_counter() - 0.01)
-        with patch.multiple(server, ADMIN_KEY="test-admin-key",
+        with patch.multiple(server, ADMIN_KEY="test-admin-key", AI_PROVIDER="gemini",
                             GEMINI_API_KEY="not-a-real-key", GEMINI_MODEL="gemini-test"):
             response = client.get("/admin/ai-status", headers={"X-Admin-Key": "test-admin-key"})
         self.assertEqual(response.status_code, 200, response.get_json())

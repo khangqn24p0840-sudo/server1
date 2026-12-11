@@ -5,10 +5,16 @@ danh sách số lừa đảo cộng đồng, thống kê ẩn danh (chỉ khi ng
 
 ## 1. Chạy thử trên máy (không cần Docker)
 
-    pip install -r requirements.txt
-    export ADMIN_KEY=chuoi-bi-mat-cua-ban
-    python server.py            # chạy ở http://localhost:8000
-    curl http://localhost:8000/health
+    # Windows PowerShell
+    Copy-Item .env.example .env
+    # Mở .env, điền GROQ_API_KEY, ANTHROPIC_API_KEY và ADMIN_KEY
+    python -m venv .venv
+    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+    .\.venv\Scripts\python.exe server.py
+
+    # macOS/Linux: cp .env.example .env; python -m pip install -r requirements.txt; python server.py
+
+    # Kiểm tra: mở http://localhost:8000/health
 
 ## 2. App yêu cầu HTTPS, chọn một cách
 
@@ -21,7 +27,8 @@ Lệnh sẽ in ra một địa chỉ dạng `https://xxxx.trycloudflare.com`. D�
 
 **B. Chạy lâu dài trên VPS** (có tên miền trỏ về VPS):
 
-    cp .env.example .env        # cấu hình GEMINI_API_KEY và ADMIN_KEY
+    cp .env.example .env        # cấu hình GROQ_API_KEY, ANTHROPIC_API_KEY và ADMIN_KEY
+    # nếu cần: thêm VIRUSTOTAL_API_KEY, PHOBERT_URL và PHOBERT_API_KEY
     # sửa tên miền trong Caddyfile
     docker compose up -d --build
 
@@ -52,29 +59,82 @@ Có thể upload trực tiếp qua API quản trị:
 
 Chỉ dùng HTTPS khi kết nối từ điện thoại. Nếu chỉ chạy `python server.py` trên máy tính để thử, dùng Cloudflare Tunnel hoặc hạ tầng HTTPS tương đương.
 
-## 4. Cấu hình OpenRouter miễn phí và Theo dõi chat
+## 4. Cấu hình AI chính và AI dự phòng
 
-Mặc định server dùng **OpenRouter Free Models Router** với model cố định `openrouter/free`.
-Server gọi API tương thích OpenAI tại `https://openrouter.ai/api/v1/chat/completions`; không cần SDK bổ sung.
-OpenRouter tự chọn model miễn phí phù hợp với loại đầu vào, bao gồm văn bản hoặc ảnh. Mỗi phản hồi có trường
-`model` cho biết model miễn phí thực tế đã xử lý yêu cầu; thông tin này xuất hiện trong dashboard quản trị.
+Mặc định server dùng **Groq làm AI chính** và **Claude (Anthropic) làm AI dự phòng**.
+Có thể chuyển AI chính sang **OpenAI API** bằng `AI_PROVIDER=openai` hoặc bí danh
+`AI_PROVIDER=chatgpt`. Các nhà cung cấp đều được gọi từ server; không nhúng API key vào APK.
 
-Trên Windows có thể dùng `chay-openrouter.ps1` cùng thư mục `server.py`; launcher hỏi OpenRouter API Key và Admin Key ở chế độ ẩn rồi chạy server. File này không ghi đè `chay.ps1` hiện tại.
-
-Cấu hình hai biến trong môi trường chạy server hoặc file `.env` riêng trên máy chủ:
+Trong file `.env`:
 
 ```env
-AI_PROVIDER=openrouter
-OPENROUTER_API_KEY=KHOA_OPENROUTER_CUA_BAN
+AI_PROVIDER=groq
+AI_FALLBACK_PROVIDER=auto
+AI_TIMEOUT_SEC=30
+
+GROQ_API_KEY=...
+GROQ_MODEL=openai/gpt-oss-120b
+
+ANTHROPIC_API_KEY=...
+CLAUDE_MODEL=claude-sonnet-5
+
+OPENAI_API_KEY=...
+OPENAI_MODEL=gpt-6.1-sol
 ```
 
-**Giới hạn của gói miễn phí:** OpenRouter hiện công bố mức mặc định 20 yêu cầu/phút và 50 yêu cầu/ngày cho free variants
-(không mua credit); yêu cầu thất bại cũng có thể tính vào hạn mức ngày. Hạn mức có thể thay đổi theo tài khoản.
-Khi gặp HTTP 429/503, ScamShield ghi rõ lý do rồi dùng bộ quy tắc cục bộ. Server không lặp gọi nhiều lần và không tự chuyển
-sang model trả phí. OpenRouter tự thực hiện định tuyến nhà cung cấp ở phía họ.
+**Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=chatgpt`
+hoặc `AI_PROVIDER=openai`. Hai giá trị này dùng cùng `OPENAI_API_KEY` và gọi OpenAI Responses API.
+Khi `AI_FALLBACK_PROVIDER=auto`, OpenAI/ChatGPT dùng Groq dự phòng; Groq dùng Claude dự phòng;
+Claude dùng Groq dự phòng. Chỉ cần khởi động lại server để nạp cấu hình mới.
 
-`GEMINI_API_KEY`, `GEMINI_MODEL` và `GEMINI_FALLBACK_MODEL` vẫn được giữ cho trường hợp quản trị viên chủ động
-chọn `AI_PROVIDER=gemini`. Chúng **không được gọi tự động** khi `AI_PROVIDER=openrouter`, kể cả khi thiếu OpenRouter Key.
+### Cách hoạt động của failover
+
+1. Server gọi provider chính trước.
+2. Nếu lỗi xác thực, hết hạn mức, quá tải, timeout, phản hồi rỗng hoặc lỗi API, server thử provider dự phòng một lần.
+3. Nếu dự phòng trả lời, ứng dụng vẫn nhận đúng schema cũ; dashboard ghi nhận model/provider thực tế đã trả lời.
+4. Nếu dự phòng cũng lỗi hoặc trả JSON sai định dạng cho tác vụ phân tích, server báo lỗi của cả hai; không tự coi hội thoại là an toàn.
+
+Các provider cũ `openrouter` và `gemini` vẫn được giữ để tương thích. Có thể chọn chúng bằng
+`AI_PROVIDER=openrouter` hoặc `AI_PROVIDER=gemini`; khi cần, đặt rõ `AI_FALLBACK_PROVIDER`.
+
+### OpenAI / ChatGPT
+
+- `AI_PROVIDER=openai` và `AI_PROVIDER=chatgpt` là hai tên tương đương; provider thực tế trong dashboard hiển thị là `openai`.
+- Server gọi `POST https://api.openai.com/v1/responses`, gửi system instructions, text/ảnh đầu vào và đọc nội dung trả về.
+- Mặc định model là `gpt-6.1-sol`; có thể thay bằng model API khác được tài khoản API cho phép qua `OPENAI_MODEL`.
+- Dùng API key của OpenAI Platform, lưu trong `OPENAI_API_KEY`; tuyệt đối không đặt API key trong APK hoặc GitHub.
+- Yêu cầu phân tích dạng JSON bật định dạng JSON ở request; response được kiểm tra trước khi chấp nhận và trước khi quyết định fallback.
+
+**Lưu ý thanh toán:** đăng ký ChatGPT (ví dụ Plus) và OpenAI API có hệ thống thanh toán riêng. Có ChatGPT Plus không tự động cung cấp API key hoặc miễn phí API usage; cần cấu hình quyền truy cập và billing của API Platform riêng.
+
+### Chi phí và cấu hình
+
+Groq API, Claude API và OpenAI API có hạn mức/giá phụ thuộc tài khoản và model; không giả định dịch vụ miễn phí hoặc không giới hạn. Kiểm tra model ID và giá hiện hành trước khi đổi model trong `.env`.
+
+Trên Windows, chạy `chay-server.ps1`. Launcher đọc cấu hình trong `.env`, không ghi đè provider hay API key.
+Server tự nạp file `.env` qua `python-dotenv`; các biến môi trường của hệ điều hành/Docker có ưu tiên cao hơn.
+File `.env` thật nằm trong `.gitignore`; chỉ commit `.env.example`, không commit khóa bí mật.
+
+### Quét URL trong chat qua VirusTotal
+
+Android chỉ gửi URL khi người dùng đã bật riêng quyền VirusTotal và đã đăng nhập. Server cung cấp
+`POST /api/scan/url` (Bearer token), nhận `{"url":"https://example.com/path"}` và dùng
+`VIRUSTOTAL_API_KEY` ở phía server; không nhúng khóa vào APK.
+
+```env
+VIRUSTOTAL_API_KEY=KHOA_VIRUSTOTAL_CUA_BAN
+VIRUSTOTAL_TIMEOUT_SEC=12
+```
+
+Server dùng API v3: trước tiên lấy báo cáo URL đã có; nếu chưa có thì gửi URL để phân tích và trả
+`verdict="pending"`. Bản Android trên nhánh thử nghiệm tự kiểm tra lại một lần sau 10 giây; server giữ
+mã phân tích cùng fingerprint URL trong bộ nhớ tạm để truy xuất kết quả. Không lưu URL thô vào SQLite,
+dashboard hoặc log. Giới hạn toàn server tối đa 4 lời gọi VirusTotal/phút để tránh vượt quota API công khai.
+
+**Lưu ý quyền riêng tư:** VirusTotal cho biết IoC được gửi hoặc truy vấn qua API có thể được thêm vào
+tập dữ liệu VirusTotal và chia sẻ với cộng đồng. Không gửi link chứa mã đăng nhập, token phiên, OTP,
+email cá nhân hoặc thông tin riêng tư. App có bộ lọc URL nhạy cảm và công tắc đồng ý riêng; người dùng
+có thể tắt tính năng này. Kết quả "chưa phát hiện" không chứng minh URL chắc chắn an toàn.
 
 ### API phân tích ngữ cảnh hội thoại
 
@@ -137,18 +197,26 @@ PHOBERT_URL=https://URL-HTTPS-CUA-DICH-VU-PHOBERT
 PHOBERT_API_KEY=CHUOI_BI_MAT_DAI_NGAU_NHIEN
 PHOBERT_TIMEOUT_SEC=20
 ```
+Phần gọi PhoBERT đã được nối trong `POST /api/monitor/conversation`: khi hai biến URL/key hợp lệ,
+server gửi cùng nhóm tin nhắn tới `/predict`, kiểm tra nhãn/phản hồi rồi mới thêm các dự đoán thành
+tín hiệu phụ trong prompt của provider AI hiện được chọn. LLM vẫn là thành phần trả kết quả cuối. `/health` và
+`/admin/ai-status` báo `phobert_ai.available=true` chỉ khi dịch vụ xác nhận đúng mô hình đã nạp.
+Chỉ điền URL/key không có nghĩa mô hình đã chạy.
 
 Dịch vụ suy luận cung cấp `POST /predict` và `GET /health`. File `phobert_inference_service.py` trong repository
 là dịch vụ riêng; cài các thư viện trong `requirements-phobert.txt`, đặt `PHOBERT_MODEL_DIR` trỏ tới thư mục
 checkpoint FP32 có `best_model.pt`, `model_config.json`, `config.json` và tokenizer; đặt
-`PHOBERT_VNCORENLP_DIR` tới thư mục VnCoreNLP đã cài Java. Dịch vụ yêu cầu `PHOBERT_API_KEY` giống khóa ở server.
+`PHOBERT_VNCORENLP_DIR` tới thư mục VnCoreNLP đã cài Java. Tiến trình suy luận cũng tự đọc file `.env`
+đặt cạnh script (hoặc nhận biến môi trường do hệ điều hành/container cấp); `PHOBERT_API_KEY` phải giống
+khóa ở server Flask. Các biến `PHOBERT_MODEL_DIR`, `PHOBERT_VNCORENLP_DIR`, `PHOBERT_HOST`,
+`PHOBERT_PORT` và `PHOBERT_THREADS` được dùng bởi tiến trình suy luận, không phải Flask server.
 
 Ví dụ thư mục checkpoint:
 `PhoBERT_Merged_1307_V5_MessageLocal_Run1/` — **không dùng** thư mục INT8 hoặc Selective INT8.
 Không tải checkpoint 580 MB lên GitHub và không đặt khóa vào repository.
 
 Khi đã cấu hình, endpoint `POST /api/monitor/conversation` gửi cùng nhóm tin nhắn tới PhoBERT FP32,
-sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào prompt như **tín hiệu phụ** cho OpenRouter/Gemini.
+sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào prompt như **tín hiệu phụ** cho provider AI hiện được chọn.
 LLM hiện tại vẫn trả kết quả API cuối cùng; PhoBERT không tự nâng/hạ điểm rủi ro và không thay thế LLM.
 Nếu dịch vụ PhoBERT lỗi hoặc timeout, server tiếp tục đường phân tích AI hiện có và trả
 `phobert_status=unavailable`; không biến lỗi thành kết quả BENIGN. `GET /health` và `/admin/ai-status`

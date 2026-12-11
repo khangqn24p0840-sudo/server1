@@ -3,3 +3,4 @@ Flask>=3.0
 transformers>=4.45
 sentencepiece>=0.2
 py-vncorenlp>=0.1.4
+python-dotenv>=1.0
