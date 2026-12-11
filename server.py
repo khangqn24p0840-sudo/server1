@@ -2449,9 +2449,25 @@ def ai_generate(system, content, max_tokens=700):
 
     _GEMINI_LOCAL.failover_from = None
     _GEMINI_LOCAL.failover_reason = None
+    expects_json = bool(re.search(
+        r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)",
+        str(system),
+    ))
+
+    def usable(answer):
+        if not isinstance(answer, str) or not answer.strip():
+            return False
+        # ScamShield's analysis endpoints require structured JSON. A non-empty
+        # prose answer is still a provider failure for those contracts.
+        return not expects_json or isinstance(parse_json(answer), dict)
+
     primary_answer = call_ai_provider(primary, system, content, max_tokens=max_tokens)
-    if primary_answer:
+    if usable(primary_answer):
         return primary_answer
+    if primary_answer:
+        set_gemini_failure(
+            primary + " trả nội dung nhưng không đúng JSON mà endpoint yêu cầu."
+        )
 
     primary_reason = gemini_failure_reason() or (primary + " không trả kết quả hợp lệ.")
     primary_code = gemini_failure_code()
@@ -2476,7 +2492,7 @@ def ai_generate(system, content, max_tokens=700):
         primary, fallback,
     )
     fallback_answer = call_ai_provider(fallback, system, content, max_tokens=max_tokens)
-    if fallback_answer:
+    if usable(fallback_answer):
         _GEMINI_LOCAL.failover_from = primary
         _GEMINI_LOCAL.failover_reason = primary_reason[:240]
         app.logger.warning(
@@ -2485,6 +2501,10 @@ def ai_generate(system, content, max_tokens=700):
         )
         return fallback_answer
 
+    if fallback_answer:
+        set_gemini_failure(
+            fallback + " cũng trả nội dung nhưng không đúng JSON mà endpoint yêu cầu."
+        )
     fallback_reason = gemini_failure_reason() or (fallback + " không trả kết quả hợp lệ.")
     fallback_code = gemini_failure_code()
     _GEMINI_LOCAL.provider_used = fallback
