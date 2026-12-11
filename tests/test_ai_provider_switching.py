@@ -151,6 +151,32 @@ class AiProviderSwitchTests(unittest.TestCase):
             self.assertEqual(server.resolve_fallback_provider(), "groq")
         self.assertEqual(call.call_args.args[0].full_url, "https://api.anthropic.com/v1/messages")
 
+
+    def test_groq_invalid_structured_output_falls_back_to_claude(self):
+        groq_payload = {
+            "model": "openai/gpt-oss-120b",
+            "choices": [{"message": {"content": "Tôi nghĩ nội dung này an toàn."}}],
+        }
+        claude_payload = {
+            "model": "claude-sonnet-5-5",
+            "content": [{"type": "text", "text": '{"risk":8,"reasons":[],"advice":"Chưa có dấu hiệu rõ."}'}],
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="groq",
+            AI_FALLBACK_PROVIDER="auto",
+            GROQ_API_KEY="groq-test-key",
+            ANTHROPIC_API_KEY="claude-test-key",
+        ), patch.object(
+            server.urllib.request, "urlopen",
+            side_effect=[as_response(groq_payload), as_response(claude_payload)],
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", "Kiểm tra mẫu")
+        self.assertIn('"risk":8', answer)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(server.ai_provider_used(), "claude")
+        self.assertEqual(server._GEMINI_LOCAL.failover_from, "groq")
+
     def test_missing_groq_key_uses_configured_claude_backup(self):
         claude_response = {
             "model": "claude-sonnet-5-5",
