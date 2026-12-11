@@ -159,9 +159,6 @@ TOKEN_DAYS = int(os.environ.get("TOKEN_DAYS", "30"))
 MAX_TEXT = 5000
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
-# VirusTotal API v3: the user's URL is sent only after the app's separate opt-in.
-VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
-VIRUSTOTAL_TIMEOUT_SEC = max(3, min(20, int(os.environ.get("VIRUSTOTAL_TIMEOUT_SEC", "12"))))
 MAX_VIDEO_FRAMES = 16
 MIN_VIDEO_FRAMES = 8
 MAX_VIDEO_FRAME_BYTES = 250 * 1024
@@ -2025,7 +2022,7 @@ def groq_generate(system, content, max_tokens=700):
 
 
 def gemini(system, content, max_tokens=700):
-    """Call Gemini only when AI_PROVIDER=gemini was selected explicitly."""
+    """Call Gemini as the configured Groq fallback only."""
     set_gemini_failure(None, None)
     _GEMINI_LOCAL.provider_used = "gemini"
     _GEMINI_LOCAL.model_used = GEMINI_MODEL
@@ -2373,7 +2370,7 @@ def monitor_conversation_api():
 
     if not provider_is_configured():
         primary_provider = normalize_ai_provider(AI_PROVIDER)
-        _GEMINI_LOCAL.provider_used = primary_provider if primary_provider in AI_PROVIDER_NAMES else "rules"
+        _GEMINI_LOCAL.provider_used = primary_provider if primary_provider in AI_PROVIDER_NAMES else "unconfigured"
         _GEMINI_LOCAL.model_used = provider_model_name(primary_provider)
         required_key = provider_key_name(AI_PROVIDER)
         fallback = resolve_fallback_provider()
