@@ -48,7 +48,7 @@ class AiProviderSwitchTests(unittest.TestCase):
         )
         claude_payload = {
             "id": "msg_test",
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5",
             "content": [{"type": "text", "text": '{"risk_score":18,"summary":"Bình thường"}'}],
         }
         with patch.multiple(
@@ -58,7 +58,7 @@ class AiProviderSwitchTests(unittest.TestCase):
             GROQ_API_KEY="groq-test-key",
             GROQ_MODEL="openai/gpt-oss-120b",
             ANTHROPIC_API_KEY="claude-test-key",
-            CLAUDE_MODEL="claude-sonnet-5-5",
+            CLAUDE_MODEL="claude-sonnet-5",
         ), patch.object(
             server.urllib.request, "urlopen",
             side_effect=[primary_failure, as_response(claude_payload)]
@@ -75,14 +75,14 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(claude_req.get_header("X-api-key"), "claude-test-key")
         self.assertEqual(claude_req.get_header("Anthropic-version"), "2023-06-01")
         claude_body = json.loads(claude_req.data.decode("utf-8"))
-        self.assertEqual(claude_body["model"], "claude-sonnet-5-5")
+        self.assertEqual(claude_body["model"], "claude-sonnet-5")
         self.assertEqual(server.ai_provider_used(), "claude")
-        self.assertEqual(server.ai_model_used(), "claude-sonnet-5-5")
+        self.assertEqual(server.ai_model_used(), "claude-sonnet-5")
         self.assertEqual(server._GEMINI_LOCAL.failover_from, "groq")
 
     def test_claude_primary_automatically_uses_groq_as_backup(self):
         payload = {
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5",
             "content": [{"type": "text", "text": "Claude trả lời"}],
         }
         with patch.multiple(
@@ -100,7 +100,7 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(server.ai_provider_used(), "claude")
     def test_claude_converts_base64_image_to_native_image_block(self):
         payload = {
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5",
             "content": [{"type": "text", "text": "Ảnh cần kiểm tra"}],
         }
         with patch.multiple(
@@ -137,7 +137,7 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(call.call_args.args[0].full_url, "https://api.groq.com/openai/v1/chat/completions")
 
         claude_response = {
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5",
             "content": [{"type": "text", "text": "Claude primary"}],
         }
         with patch.multiple(
@@ -158,7 +158,7 @@ class AiProviderSwitchTests(unittest.TestCase):
             "choices": [{"message": {"content": "Tôi nghĩ nội dung này an toàn."}}],
         }
         claude_payload = {
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5",
             "content": [{"type": "text", "text": '{"risk":8,"reasons":[],"advice":"Chưa có dấu hiệu rõ."}'}],
         }
         with patch.multiple(
@@ -179,7 +179,7 @@ class AiProviderSwitchTests(unittest.TestCase):
 
     def test_missing_groq_key_uses_configured_claude_backup(self):
         claude_response = {
-            "model": "claude-sonnet-5-5",
+            "model": "claude-sonnet-5",
             "content": [{"type": "text", "text": "backup ready"}],
         }
         with patch.multiple(
