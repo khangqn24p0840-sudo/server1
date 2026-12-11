@@ -132,6 +132,7 @@ class OpenRouterFreeTests(unittest.TestCase):
         with patch.multiple(
             server,
             AI_PROVIDER="openrouter",
+            AI_FALLBACK_PROVIDER="auto",
             OPENROUTER_API_KEY="",
             GEMINI_API_KEY="legacy-gemini-key",
         ), patch.object(server.urllib.request, "urlopen") as call:
