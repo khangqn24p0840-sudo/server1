@@ -346,7 +346,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
             "behavior_patterns": ["Tạo lòng tin."],
             "open_questions": [],
         }
-        with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", "test-gemini-key"), \
              patch.object(server, "gemini", return_value=raw) as gemini_call:
             response = self.client.post(
                 "/api/monitor/conversation",
@@ -421,7 +422,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
 
     def test_endpoint_rejects_oversized_transcript(self):
         headers = self.register()
-        with patch.object(server, "GEMINI_API_KEY", "test-gemini-key"):
+        with patch.object(server, "AI_PROVIDER", "gemini"), \
+             patch.object(server, "GEMINI_API_KEY", "test-gemini-key"):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [
