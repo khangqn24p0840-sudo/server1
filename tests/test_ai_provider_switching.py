@@ -41,6 +41,42 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(server.ai_provider_used(), "groq")
         self.assertEqual(server.ai_model_used(), "qwen/qwen3.8-27b")
 
+    def test_groq_qwen_38_accepts_base64_image_input(self):
+        payload = {
+            "model": "qwen/qwen3.8-27b",
+            "choices": [{
+                "message": {
+                    "content": '{"fake_probability":0.12,"note":"Không thấy dấu hiệu rõ."}'
+                }
+            }],
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="groq",
+            AI_FALLBACK_PROVIDER="gemini",
+            GROQ_API_KEY="groq-test-key",
+            GROQ_MODEL="qwen/qwen3.8-27b",
+            GEMINI_API_KEY="gemini-test-key",
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=as_response(payload)
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/jpeg", "data": "aGVsbG8="
+                }},
+                {"type": "text", "text": "Đánh giá ảnh này."},
+            ])
+
+        self.assertIn('"fake_probability":0.12', answer)
+        request_body = json.loads(call.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(request_body["model"], "qwen/qwen3.8-27b")
+        image_part = request_body["messages"][1]["content"][0]
+        self.assertEqual(image_part["type"], "image_url")
+        self.assertEqual(
+            image_part["image_url"]["url"],
+            "data:image/jpeg;base64,aGVsbG8=",
+        )
+
     def test_groq_failure_falls_back_to_claude(self):
         primary_failure = urllib.error.HTTPError(
             "https://api.groq.com/openai/v1/chat/completions",
