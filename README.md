@@ -62,7 +62,8 @@ Chỉ dùng HTTPS khi kết nối từ điện thoại. Nếu chỉ chạy `pyth
 ## 4. Cấu hình AI chính và AI dự phòng
 
 Mặc định server dùng **Groq làm AI chính** và **Claude (Anthropic) làm AI dự phòng**.
-Hai dịch vụ đều được gọi từ server, không nhúng API key vào APK.
+Có thể chuyển AI chính sang **OpenAI API** bằng `AI_PROVIDER=openai` hoặc bí danh
+`AI_PROVIDER=chatgpt`. Các nhà cung cấp đều được gọi từ server; không nhúng API key vào APK.
 
 Trong file `.env`:
 
@@ -76,27 +77,39 @@ GROQ_MODEL=openai/gpt-oss-120b
 
 ANTHROPIC_API_KEY=...
 CLAUDE_MODEL=claude-sonnet-5
+
+OPENAI_API_KEY=...
+OPENAI_MODEL=gpt-6.1-sol
 ```
 
-**Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=claude`.
-Khi `AI_FALLBACK_PROVIDER=auto`, hệ thống tự đảo vai trò: Claude chính thì Groq dự phòng;
-Groq chính thì Claude dự phòng. Chỉ cần khởi động lại server để nạp cấu hình mới.
-Có thể đặt `AI_FALLBACK_PROVIDER=gemini` hoặc một provider hợp lệ khác nếu cần cấu hình riêng.
+**Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=chatgpt`
+hoặc `AI_PROVIDER=openai`. Hai giá trị này dùng cùng `OPENAI_API_KEY` và gọi OpenAI Responses API.
+Khi `AI_FALLBACK_PROVIDER=auto`, OpenAI/ChatGPT dùng Groq dự phòng; Groq dùng Claude dự phòng;
+Claude dùng Groq dự phòng. Chỉ cần khởi động lại server để nạp cấu hình mới.
 
 ### Cách hoạt động của failover
 
 1. Server gọi provider chính trước.
 2. Nếu lỗi xác thực, hết hạn mức, quá tải, timeout, phản hồi rỗng hoặc lỗi API, server thử provider dự phòng một lần.
 3. Nếu dự phòng trả lời, ứng dụng vẫn nhận đúng schema cũ; dashboard ghi nhận model/provider thực tế đã trả lời.
-4. Nếu cả hai cùng lỗi, server trả chẩn đoán gồm lỗi của cả hai provider; không tự coi hội thoại là an toàn.
+4. Nếu dự phòng cũng lỗi hoặc trả JSON sai định dạng cho tác vụ phân tích, server báo lỗi của cả hai; không tự coi hội thoại là an toàn.
 
 Các provider cũ `openrouter` và `gemini` vẫn được giữ để tương thích. Có thể chọn chúng bằng
 `AI_PROVIDER=openrouter` hoặc `AI_PROVIDER=gemini`; khi cần, đặt rõ `AI_FALLBACK_PROVIDER`.
 
-**Lưu ý model và chi phí:** Groq API và Claude API cần API key riêng, hạn mức/giá phụ thuộc tài khoản và model.
-Mặc định Groq dùng model production `openai/gpt-oss-120b`; Claude dùng `claude-sonnet-5`.
-Không giả định hai dịch vụ miễn phí hoặc có hạn mức không giới hạn. Model có thể được nhà cung cấp thay đổi;
-kiểm tra danh sách model hiện hành trước khi đổi model trong `.env`.
+### OpenAI / ChatGPT
+
+- `AI_PROVIDER=openai` và `AI_PROVIDER=chatgpt` là hai tên tương đương; provider thực tế trong dashboard hiển thị là `openai`.
+- Server gọi `POST https://api.openai.com/v1/responses`, gửi system instructions, text/ảnh đầu vào và đọc nội dung trả về.
+- Mặc định model là `gpt-6.1-sol`; có thể thay bằng model API khác được tài khoản API cho phép qua `OPENAI_MODEL`.
+- Dùng API key của OpenAI Platform, lưu trong `OPENAI_API_KEY`; tuyệt đối không đặt API key trong APK hoặc GitHub.
+- Yêu cầu phân tích dạng JSON bật định dạng JSON ở request; response được kiểm tra trước khi chấp nhận và trước khi quyết định fallback.
+
+**Lưu ý thanh toán:** đăng ký ChatGPT (ví dụ Plus) và OpenAI API có hệ thống thanh toán riêng. Có ChatGPT Plus không tự động cung cấp API key hoặc miễn phí API usage; cần cấu hình quyền truy cập và billing của API Platform riêng.
+
+### Chi phí và cấu hình
+
+Groq API, Claude API và OpenAI API có hạn mức/giá phụ thuộc tài khoản và model; không giả định dịch vụ miễn phí hoặc không giới hạn. Kiểm tra model ID và giá hiện hành trước khi đổi model trong `.env`.
 
 Trên Windows, chạy `chay-server.ps1`. Launcher đọc cấu hình trong `.env`, không ghi đè provider hay API key.
 Server tự nạp file `.env` qua `python-dotenv`; các biến môi trường của hệ điều hành/Docker có ưu tiên cao hơn.
