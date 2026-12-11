@@ -1712,117 +1712,7 @@ def _news_loop():
         time.sleep(60)
 
 
-def @app.post("/api/analyze/video")
-@auth
-def analyze_video():
-    """Analyze an ordered set of consented video frames using Groq, then Gemini fallback."""
-    rate_limit(("video", g.user["id"]), 8)
-    d = body()
-    frames = d.get("frames")
-    if not isinstance(frames, list) or not (MIN_VIDEO_FRAMES <= len(frames) <= MAX_VIDEO_FRAMES):
-        raise ApiError(f"Cần gửi từ {MIN_VIDEO_FRAMES} đến {MAX_VIDEO_FRAMES} khung hình.")
-    try:
-        duration_ms = int(d.get("duration_ms", 0))
-    except (TypeError, ValueError):
-        raise ApiError("Thời lượng video không hợp lệ.")
-    if duration_ms < 3000 or duration_ms > 30000:
-        raise ApiError("Thời lượng phân tích phải trong khoảng 3–30 giây.")
-
-    content = [{
-        "type": "text",
-        "text": (
-            "Đây là chuỗi khung hình được lấy mẫu từ một video call. "
-            "Đánh giá dấu hiệu hình ảnh bất thường có thể gợi ý giả mạo, nhưng không thể xác thực danh tính. "
-            "Các khung hình được cung cấp theo thứ tự thời gian; không giả định đã xem được âm thanh hoặc chuyển động liên tục."
-        ),
-    }]
-    total_bytes = 0
-    previous_timestamp = -1
-    allowed_mimes = {"image/jpeg", "image/png", "image/webp"}
-    for index, frame in enumerate(frames):
-        if not isinstance(frame, dict):
-            raise ApiError(f"Khung hình {index + 1} không hợp lệ.")
-        mime = str(frame.get("mime", "image/jpeg")).lower().strip()
-        if mime not in allowed_mimes:
-            raise ApiError(f"Định dạng khung hình {index + 1} không được hỗ trợ.")
-        try:
-            timestamp_ms = int(frame.get("timestamp_ms", -1))
-        except (TypeError, ValueError):
-            raise ApiError(f"Mốc thời gian khung hình {index + 1} không hợp lệ.")
-        if timestamp_ms < 0 or timestamp_ms <= previous_timestamp or timestamp_ms > duration_ms + 1000:
-            raise ApiError("Các mốc thời gian khung hình phải tăng dần và nằm trong thời lượng video.")
-        previous_timestamp = timestamp_ms
-
-        encoded = str(frame.get("data", "")).strip()
-        if encoded.startswith("data:"):
-            encoded = encoded.split(",", 1)[-1]
-        try:
-            image_bytes = base64.b64decode(encoded, validate=True)
-        except Exception:
-            raise ApiError(f"Không giải mã được khung hình {index + 1}.")
-        if not image_bytes or len(image_bytes) > MAX_VIDEO_FRAME_BYTES:
-            raise ApiError(f"Khung hình {index + 1} rỗng hoặc vượt giới hạn 250 KB.")
-        valid_signature = (
-            (mime == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
-            or (mime == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
-            or (mime == "image/webp" and len(image_bytes) >= 12
-                and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP")
-        )
-        if not valid_signature:
-            raise ApiError(f"Nội dung khung hình {index + 1} không khớp định dạng {mime}.")
-        total_bytes += len(image_bytes)
-        if total_bytes > MAX_VIDEO_TOTAL_BYTES:
-            raise ApiError("Tổng dung lượng chuỗi khung hình vượt giới hạn 4 MB.")
-        content.append({
-            "type": "text",
-            "text": f"Khung hình {index + 1}, mốc thời gian {timestamp_ms} ms:",
-        })
-        content.append({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": mime,
-                "data": base64.b64encode(image_bytes).decode("ascii"),
-            },
-        })
-
-    ai_started = time.perf_counter()
-    raw_ai = ai_generate(VIDEO_SYSTEM, content, max_tokens=700)
-    result = parse_json(raw_ai)
-    valid = isinstance(result, dict) and isinstance(result.get("fake_probability"), (int, float))
-    if not valid:
-        reason = gemini_failure_reason() or "Groq và Gemini không trả kết quả video hợp lệ."
-        record_ai_status("chat", "failure", ai_started,
-                         f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình.",
-                         reason, gemini_failure_code())
-        return jsonify(
-            verdict="uncertain", confidence="LOW", frames_analyzed=0,
-            note="AI hiện không phân tích được chuỗi khung hình. Video chưa được xác minh.",
-            detector="Groq/Gemini", model_status="unavailable", ai=False,
-        )
-
-    probability = max(0.0, min(1.0, float(result["fake_probability"])))
-    verdict = str(result.get("verdict") or "").lower()
-    if verdict not in {"likely_fake", "suspicious", "likely_real", "uncertain"}:
-        verdict = "likely_fake" if probability >= 0.75 else "suspicious" if probability >= 0.55 else "uncertain" if probability >= 0.35 else "likely_real"
-    confidence = str(result.get("confidence") or "LOW").upper()
-    if confidence not in {"LOW", "MEDIUM", "HIGH"}:
-        confidence = "LOW"
-    note = str(result.get("note") or "").strip()[:420]
-    if not note:
-        note = "Chỉ đánh giá các khung hình được cung cấp; không thay thế xác minh trực tiếp."
-    note += " Phân tích khung hình không xác thực danh tính người gọi và không phân tích âm thanh."
-    record_ai_status("chat", "success", ai_started,
-                     f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình.")
-    return jsonify(
-        verdict=verdict, confidence=confidence, frames_analyzed=len(frames),
-        fake_probability=round(probability, 4), note=note,
-        detector="Groq/Gemini", model_provider=ai_provider_used(),
-        model=ai_model_used(), model_status="ok", ai=True,
-    )
-
-
-start_news_worker():
+def start_news_worker():
     global _news_started
     if NEWS_ENABLED and not _news_started:
         _news_started = True
@@ -2694,10 +2584,6 @@ def analyze_text():
 
 
 # ----------------------------------------------------------------- phân tích ảnh
-AI_MARKERS = [b"midjourney", b"dall-e", b"dall\xc2\xb7e", b"stable diffusion", b"stablediffusion", b"firefly",
-              b"generated by ai", b"trainedalgorithmicmedia", b"c2pa", b"comfyui", b"sdxl"]
-EDIT_MARKERS = [b"adobe photoshop", b"photoshop", b"faceapp", b"facetune", b"snapseed", b"picsart", b"remini"]
-
 MEDIA_SYSTEM = (
     "Bạn hỗ trợ kiểm tra ảnh có dấu hiệu tạo bằng AI/ghép/chỉnh sửa (ảnh chân dung, giấy tờ, chuyển khoản, "
     "ảnh video call). Nhìn các dấu hiệu: da/tóc/răng/mắt bất thường, bàn tay, chữ méo, ánh sáng-bóng đổ mâu thuẫn, "
@@ -2911,6 +2797,152 @@ def scan_url_api():
     return jsonify(**virustotal_pending_result())
 
 
+@app.post("/api/analyze/media")
+@auth
+def analyze_media():
+    rate_limit(("am", g.user["id"]), 15)
+    d = body()
+    mime = str(d.get("mime", "image/jpeg")).lower()
+    if mime not in ("image/jpeg", "image/png", "image/webp"):
+        raise ApiError("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP")
+    raw = str(d.get("data", ""))
+    if raw.startswith("data:"):
+        raw = raw.split(",", 1)[-1]
+    try:
+        img = base64.b64decode(raw, validate=False)
+    except Exception:
+        raise ApiError("Không đọc được ảnh")
+    if not img:
+        raise ApiError("Không đọc được ảnh")
+    if len(img) > MAX_IMAGE_BYTES:
+        raise ApiError("Ảnh quá lớn (tối đa 5MB)")
+
+    ai_started = time.perf_counter()
+    raw_ai = ai_generate(MEDIA_SYSTEM, [
+        {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(img).decode("ascii")}},
+        {"type": "text", "text": "Đánh giá ảnh này theo yêu cầu trong system."},
+    ], max_tokens=350)
+    ai = parse_json(raw_ai)
+    ai_ok = isinstance(ai, dict) and isinstance(ai.get("fake_probability"), (int, float))
+    preview = f"Kiểm tra ảnh ({mime}, {len(img)} byte). Không lưu tệp ảnh."
+    if not ai_ok:
+        reason = gemini_failure_reason() or "Groq và Gemini không trả được kết quả phân tích ảnh hợp lệ."
+        record_ai_status("chat", "failure", ai_started, preview, reason, gemini_failure_code())
+        return jsonify(
+            verdict="uncertain", score=0.5,
+            note="AI hiện không phân tích được ảnh. Chưa thể kết luận ảnh thật hay giả.",
+            ai=False, model_status="unavailable",
+        )
+
+    score = max(0.0, min(1.0, float(ai["fake_probability"])))
+    verdict = "likely_fake" if score >= 0.70 else "uncertain" if score >= 0.35 else "likely_real"
+    note = str(ai.get("note") or "Đây chỉ là đánh giá hỗ trợ, không phải kết luận xác thực.")[:240]
+    record_ai_status("chat", "success", ai_started, preview)
+    return jsonify(
+        verdict=verdict, score=round(score, 2), note=note, ai=True,
+        model_provider=ai_provider_used(), model=ai_model_used(),
+    )
+
+
+@app.post("/api/analyze/video")
+@auth
+def analyze_video():
+    """Analyze sampled video-call frames using Groq, then Gemini as the only fallback."""
+    rate_limit(("video", g.user["id"]), 8)
+    d = body()
+    frames = d.get("frames")
+    if not isinstance(frames, list) or not (MIN_VIDEO_FRAMES <= len(frames) <= MAX_VIDEO_FRAMES):
+        raise ApiError(f"Cần gửi từ {MIN_VIDEO_FRAMES} đến {MAX_VIDEO_FRAMES} khung hình.")
+    try:
+        duration_ms = int(d.get("duration_ms", 0))
+    except (TypeError, ValueError):
+        raise ApiError("Thời lượng video không hợp lệ.")
+    if duration_ms < 3000 or duration_ms > 30000:
+        raise ApiError("Thời lượng phân tích phải trong khoảng 3–30 giây.")
+
+    content = [{
+        "type": "text",
+        "text": (
+            "Đây là chuỗi khung hình được lấy mẫu từ video call. Đánh giá dấu hiệu hình ảnh bất thường "
+            "có thể gợi ý giả mạo. Không suy đoán danh tính; không giả định đã xem âm thanh hoặc chuyển động liên tục."
+        ),
+    }]
+    total_bytes = 0
+    previous_timestamp = -1
+    allowed_mimes = {"image/jpeg", "image/png", "image/webp"}
+    for index, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise ApiError(f"Khung hình {index + 1} không hợp lệ.")
+        mime = str(frame.get("mime", "image/jpeg")).lower().strip()
+        if mime not in allowed_mimes:
+            raise ApiError(f"Định dạng khung hình {index + 1} không được hỗ trợ.")
+        try:
+            timestamp_ms = int(frame.get("timestamp_ms", -1))
+        except (TypeError, ValueError):
+            raise ApiError(f"Mốc thời gian khung hình {index + 1} không hợp lệ.")
+        if timestamp_ms < 0 or timestamp_ms <= previous_timestamp or timestamp_ms > duration_ms + 1000:
+            raise ApiError("Các mốc thời gian khung hình phải tăng dần và nằm trong thời lượng video.")
+        previous_timestamp = timestamp_ms
+        encoded = str(frame.get("data", "")).strip()
+        if encoded.startswith("data:"):
+            encoded = encoded.split(",", 1)[-1]
+        try:
+            image_bytes = base64.b64decode(encoded, validate=True)
+        except Exception:
+            raise ApiError(f"Không giải mã được khung hình {index + 1}.")
+        if not image_bytes or len(image_bytes) > MAX_VIDEO_FRAME_BYTES:
+            raise ApiError(f"Khung hình {index + 1} rỗng hoặc vượt giới hạn 250 KB.")
+        valid_signature = (
+            (mime == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
+            or (mime == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (mime == "image/webp" and len(image_bytes) >= 12
+                and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP")
+        )
+        if not valid_signature:
+            raise ApiError(f"Nội dung khung hình {index + 1} không khớp định dạng {mime}.")
+        total_bytes += len(image_bytes)
+        if total_bytes > MAX_VIDEO_TOTAL_BYTES:
+            raise ApiError("Tổng dung lượng chuỗi khung hình vượt giới hạn 4 MB.")
+        content.append({"type": "text", "text": f"Khung hình {index + 1}, mốc thời gian {timestamp_ms} ms:"})
+        content.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": mime,
+                       "data": base64.b64encode(image_bytes).decode("ascii")},
+        })
+
+    ai_started = time.perf_counter()
+    raw_ai = ai_generate(VIDEO_SYSTEM, content, max_tokens=700)
+    result = parse_json(raw_ai)
+    valid = isinstance(result, dict) and isinstance(result.get("fake_probability"), (int, float))
+    preview = f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình."
+    if not valid:
+        reason = gemini_failure_reason() or "Groq và Gemini không trả kết quả video hợp lệ."
+        record_ai_status("chat", "failure", ai_started, preview, reason, gemini_failure_code())
+        return jsonify(
+            verdict="uncertain", confidence="LOW", frames_analyzed=0,
+            note="AI hiện không phân tích được chuỗi khung hình. Video chưa được xác minh.",
+            detector="Groq/Gemini", model_status="unavailable", ai=False,
+        )
+    probability = max(0.0, min(1.0, float(result["fake_probability"])))
+    verdict = str(result.get("verdict") or "").lower()
+    if verdict not in {"likely_fake", "suspicious", "likely_real", "uncertain"}:
+        verdict = "likely_fake" if probability >= 0.75 else "suspicious" if probability >= 0.55 else "uncertain" if probability >= 0.35 else "likely_real"
+    confidence = str(result.get("confidence") or "LOW").upper()
+    if confidence not in {"LOW", "MEDIUM", "HIGH"}:
+        confidence = "LOW"
+    note = str(result.get("note") or "").strip()[:420]
+    if not note:
+        note = "Chỉ đánh giá các khung hình được cung cấp; không thay thế xác minh trực tiếp."
+    note += " Phân tích khung hình không xác thực danh tính người gọi và không phân tích âm thanh."
+    record_ai_status("chat", "success", ai_started, preview)
+    return jsonify(
+        verdict=verdict, confidence=confidence, frames_analyzed=len(frames),
+        fake_probability=round(probability, 4), note=note,
+        detector="Groq/Gemini", model_provider=ai_provider_used(),
+        model=ai_model_used(), model_status="ok", ai=True,
+    )
+
+
 # ----------------------------------------------------------------- legacy bank endpoints (disabled)
 @app.get("/api/bank/list")
 def bank_list():
@@ -2923,7 +2955,7 @@ def bank_lookup():
     raise ApiError("Tính năng tra cứu ngân hàng đã được tắt trong cấu hình ScamShield.", 410)
 
 
-start_news_worker()start_news_worker()
+start_news_worker()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
