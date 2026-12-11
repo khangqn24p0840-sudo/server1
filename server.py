@@ -551,8 +551,6 @@ def resolve_fallback_provider():
             "openai": "groq",
             "groq": "claude",
             "claude": "groq",
-            "openrouter": "gemini",
-            "gemini": "openrouter",
         }
         return automatic_pairs.get(primary)
     if configured in AI_PROVIDER_NAMES and configured != primary:
