@@ -2498,6 +2498,165 @@ def call_phobert_assist(messages):
 
 
 
+def apply_phobert_warning_fusion(analysis, phobert_result, source_messages, status="available"):
+    """
+    Fuse PhoBERT with the contextual LLM result for monitor warnings.
+
+    PhoBERT can raise a low result only to a medium/caution warning, and only
+    when both models agree on a present request from the other person to the
+    user, the requested sensitive action matches, and PhoBERT detects at
+    least two coercive-context flags. A raw PhoBERT class never triggers a
+    warning by itself.
+    """
+    final = dict(analysis)
+    final["evidence"] = list(analysis.get("evidence") or [])
+    decision = {
+        "status": "unavailable" if status == "unavailable" else (
+            "disabled" if status == "disabled" else "not_triggered"
+        ),
+        "model": PHOBERT_MODEL_NAME,
+        "contributed_to_warning": False,
+        "original_risk_score": int(analysis.get("risk_score", 0)),
+        "final_risk_score": int(analysis.get("risk_score", 0)),
+    }
+    if not isinstance(phobert_result, dict):
+        return final, decision
+
+    conversation = phobert_result.get("conversation")
+    predictions = phobert_result.get("messages")
+    if not isinstance(conversation, dict) or not isinstance(predictions, list):
+        decision["status"] = "invalid_signal"
+        return final, decision
+
+    risk = conversation.get("risk")
+    label = conversation.get("label")
+    risk_confidence = conversation.get("risk_confidence")
+    label_confidence = conversation.get("label_confidence")
+    decision.update({
+        "risk": risk,
+        "label": label,
+        "risk_confidence": risk_confidence,
+        "label_confidence": label_confidence,
+    })
+    if risk != "SCAM_LIKELY" or label not in (
+        "SINGLE_DIRECT_REQUEST", "MULTI_TURN_ESCALATION"
+    ):
+        decision["status"] = "signal_only"
+        decision["reason"] = "PhoBERT không đồng thời nhận diện yêu cầu trực tiếp/leo thang có rủi ro."
+        return final, decision
+
+    try:
+        risk_confidence = float(risk_confidence)
+        label_confidence = float(label_confidence)
+    except (TypeError, ValueError):
+        decision["status"] = "insufficient_confidence"
+        return final, decision
+    if (
+        not math.isfinite(risk_confidence)
+        or not math.isfinite(label_confidence)
+        or risk_confidence < 0.90
+        or label_confidence < 0.85
+    ):
+        decision["status"] = "insufficient_confidence"
+        decision["reason"] = "Độ tin cậy PhoBERT chưa đạt ngưỡng đối chiếu thận trọng."
+        return final, decision
+
+    # Require the LLM to independently recognize a current request from the
+    # other person to the user. This blocks retrospective stories and quotes.
+    if (
+        analysis.get("intent") not in ("ACTIVE_REQUEST", "MIXED")
+        or analysis.get("temporal_context") not in ("PRESENT", "MIXED")
+        or analysis.get("actor") != "OTHER"
+        or analysis.get("target") != "USER"
+    ):
+        decision["status"] = "signal_only"
+        decision["reason"] = "Phân tích ngữ cảnh chưa xác nhận yêu cầu hiện tại từ đối phương tới người dùng."
+        return final, decision
+
+    action_terms = {
+        "OTP": ("OTP", "MÃ XÁC THỰC", "MÃ OTP"),
+        "TRANSFER_MONEY": ("CHUYỂN TIỀN", "CHUYỂN KHOẢN", "NẠP TIỀN"),
+        "PASSWORD": ("MẬT KHẨU", "PASSWORD", "PASSCODE"),
+        "IDENTITY": ("CCCD", "CMND", "GIẤY TỜ", "ĐỊNH DANH", "THÔNG TIN CÁ NHÂN"),
+        "INSTALL_APP": ("CÀI ỨNG DỤNG", "CÀI APP", "CÀI PHẦN MỀM"),
+        "SHARE_SCREEN": ("CHIA SẺ MÀN HÌNH", "ĐIỀU KHIỂN MÀN HÌNH", "TRUY CẬP MÀN HÌNH"),
+    }
+    requested_action = str(analysis.get("requested_action") or "").upper()
+    qualifying = []
+    for index, prediction in enumerate(predictions):
+        if not isinstance(prediction, dict):
+            continue
+        source = source_messages[index] if index < len(source_messages) else {}
+        if not isinstance(source, dict) or str(source.get("sender_role", "UNKNOWN")).upper() != "OTHER":
+            continue
+        intent = prediction.get("intent")
+        action = prediction.get("target_action")
+        if intent not in ("DIRECT_REQUEST", "INDIRECT_REQUEST") or action not in action_terms:
+            continue
+        if not any(term in requested_action for term in action_terms[action]):
+            continue
+        flags = prediction.get("flags")
+        if not isinstance(flags, dict):
+            continue
+        active_flags = []
+        for flag in ("pressure", "secrecy", "blocks_verification"):
+            try:
+                value = float(flags.get(flag, 0.0))
+            except (TypeError, ValueError):
+                value = 0.0
+            if math.isfinite(value) and value >= 0.70:
+                active_flags.append(flag)
+        if len(active_flags) >= 2:
+            qualifying.append({
+                "index": prediction.get("index", index + 1),
+                "action": action,
+                "flags": active_flags,
+            })
+
+    if not qualifying:
+        decision["status"] = "signal_only"
+        decision["reason"] = "Chưa có đủ dấu hiệu đối chiếu về hành động nhạy cảm và áp lực/giữ bí mật/ngăn xác minh."
+        return final, decision
+
+    before = int(final.get("risk_score", 0))
+    # PhoBERT is permitted to raise only to the caution band (45), never to
+    # the high-risk/red band. High-risk warnings still require the LLM score.
+    after = max(before, 45)
+    decision.update({
+        "status": "promoted_to_caution" if before < 45 else "corroborated_existing_warning",
+        "contributed_to_warning": True,
+        "original_risk_score": before,
+        "final_risk_score": after,
+        "matched_messages": [item["index"] for item in qualifying],
+        "matched_actions": sorted({item["action"] for item in qualifying}),
+        "reason": "Hai mô hình cùng nhận diện yêu cầu nhạy cảm hiện tại kèm ít nhất hai dấu hiệu gây áp lực, giữ bí mật hoặc ngăn xác minh.",
+    })
+    if after > before:
+        final["risk_score"] = after
+        final["risk_level"] = "MEDIUM"
+        original_summary = str(final.get("summary") or "").strip()
+        final["summary"] = (
+            "PhoBERT và AI phân tích ngữ cảnh cùng phát hiện yêu cầu nhạy cảm cần xác minh. "
+            + original_summary
+        )[:600]
+        evidence_line = (
+            "PhoBERT NEW_1307 V5 đối chiếu tin nhắn "
+            + ", ".join(str(item["index"]) for item in qualifying)
+            + " từ đối phương: có yêu cầu "
+            + ", ".join(sorted({item["action"] for item in qualifying}))
+            + " cùng ít nhất hai dấu hiệu áp lực, giữ bí mật hoặc ngăn xác minh."
+        )
+        if evidence_line not in final["evidence"]:
+            final["evidence"] = (final["evidence"] + [evidence_line])[:5]
+        if final.get("confidence") == "LOW":
+            final["confidence"] = "MEDIUM"
+        final["recommended_action"] = (
+            "Tạm dừng yêu cầu này. Không cung cấp mã xác thực, mật khẩu, giấy tờ hoặc chuyển tiền; "
+            "xác minh người gửi qua kênh chính thức trước khi thực hiện."
+        )
+    return final, decision
+
+
 @app.post("/api/monitor/consent")
 @auth
 def monitor_consent_api():
@@ -2660,7 +2819,7 @@ def monitor_conversation_api():
         "\n</previous_memory>\n<new_messages_jsonl>\n" + "\n".join(lines) + "\n</new_messages_jsonl>"
     )
 
-    # PhoBERT augments the prompt only. The LLM remains the final risk assessor.
+    # PhoBERT contributes a second signal; the conservative fusion below can promote only to a caution warning.
     phobert_status = "disabled" if not PHOBERT_URL else "unavailable"
     phobert_result = None
     if PHOBERT_URL:
@@ -2691,8 +2850,20 @@ def monitor_conversation_api():
         reason = gemini_failure_reason() or "Nhà cung cấp AI trả nội dung không đúng cấu trúc phân tích yêu cầu."
         record_ai_status("monitor", "failure", ai_started, request_preview, reason, gemini_failure_code())
         raise ApiError("Groq và Gemini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
+    normalized, phobert_decision = apply_phobert_warning_fusion(
+        normalized, phobert_result, phobert_messages, status=phobert_status
+    )
     record_ai_status("monitor", "success", ai_started, request_preview)
-    return jsonify(**normalized, ai=True, ai_provider=ai_provider_used(), ai_model=ai_model_used(), message_count=len(lines), last_message_timestamp=last_message_timestamp, phobert_status=phobert_status)
+    return jsonify(
+        **normalized,
+        ai=True,
+        ai_provider=ai_provider_used(),
+        ai_model=ai_model_used(),
+        message_count=len(lines),
+        last_message_timestamp=last_message_timestamp,
+        phobert_status=phobert_status,
+        phobert_decision=phobert_decision,
+    )
 
 
 @app.post("/api/chat")
