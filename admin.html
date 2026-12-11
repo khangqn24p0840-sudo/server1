@@ -657,7 +657,7 @@ async function loadAiStatus() {
     g.append(statusLine("AI chính",String(d.ai_service.primary_provider || d.ai_service.provider).toUpperCase(),!!d.ai_service.primary_configured));
      g.append(statusLine("AI dự phòng",String(d.ai_service.fallback_provider || "Không bật").toUpperCase(),!!d.ai_service.fallback_configured));
      g.append(statusLine("Provider xử lý thực tế",d.ai_service.provider.toUpperCase(),d.ai_service.configured));
-    g.append(statusLine("Model",d.ai_service.model || "Không dùng AI từ xa",d.ai_service.configured));
+    g.append(statusLine("Model",d.ai_service.model || "Chưa có AI khả dụng",d.ai_service.configured));
     g.append(statusLine("AI media",d.media_ai.configured ? "Đã bật theo cấu hình" : "Chưa bật",d.media_ai.configured));
     g.append(statusLine("AI gọi gần nhất",fmt(d.ai_service.last_call_at),!!d.ai_service.last_call_at));
     g.append(statusLine("Được gọi từ",d.ai_service.last_call_from || "Chưa có",!!d.ai_service.last_call_from));
@@ -681,7 +681,7 @@ async function loadAiStatus() {
     }
     const network = $("#dash-system");
     if (network) {
-      const nodes = [["Server API",d.server.ok,fmt(d.server.time)],["AI: " + String(d.ai_service.provider || "rules").toUpperCase(),d.ai_service.configured,d.ai_service.last_call_at?fmt(d.ai_service.last_call_at):"Chưa có lượt gọi"],["ML TFLite",d.ml_model.available,d.ml_model.version || "Chưa phát hành"]];
+      const nodes = [["Server API",d.server.ok,fmt(d.server.time)],["AI: " + String(d.ai_service.provider || "unconfigured").toUpperCase(),d.ai_service.configured,d.ai_service.last_call_at?fmt(d.ai_service.last_call_at):"Chưa có lượt gọi"],["ML TFLite",d.ml_model.available,d.ml_model.version || "Chưa phát hành"]];
       network.replaceChildren();
       nodes.forEach(([label,ok,detail],i) => {
         if(i) network.append(el("div",{className:"network-link"}));
