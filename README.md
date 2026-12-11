@@ -7,7 +7,7 @@ danh sách số lừa đảo cộng đồng, thống kê ẩn danh (chỉ khi ng
 
     # Windows PowerShell
     Copy-Item .env.example .env
-    # Mở .env, điền GROQ_API_KEY, GEMINI_API_KEY và ADMIN_KEY
+    # Mở .env, điền OPENAI_API_KEY và ADMIN_KEY
     python -m venv .venv
     .\.venv\Scripts\python.exe -m pip install -r requirements.txt
     .\.venv\Scripts\python.exe server.py
@@ -27,7 +27,7 @@ Lệnh sẽ in ra một địa chỉ dạng `https://xxxx.trycloudflare.com`. D�
 
 **B. Chạy lâu dài trên VPS** (có tên miền trỏ về VPS):
 
-    cp .env.example .env        # cấu hình GROQ_API_KEY, GEMINI_API_KEY và ADMIN_KEY
+    cp .env.example .env        # cấu hình OPENAI_API_KEY và ADMIN_KEY
     # nếu cần: thêm VIRUSTOTAL_API_KEY
     # sửa tên miền trong Caddyfile
     docker compose up -d --build
@@ -61,35 +61,29 @@ Chỉ dùng HTTPS khi kết nối từ điện thoại. Nếu chỉ chạy `pyth
 
 ## 4. Cấu hình AI
 
-Server chỉ sử dụng hai nhà cung cấp mô hình ngôn ngữ theo thứ tự cố định:
-
-1. **Groq là AI chính**. Model mặc định: `qwen/qwen3.8-27b`.
-2. **Gemini là AI dự phòng duy nhất**. Server chỉ gọi Gemini khi Groq lỗi, hết hạn mức, timeout hoặc không trả đúng định dạng mà endpoint yêu cầu. Model mặc định: `gemini-3.6-flash`; model dự phòng nội bộ của Gemini là `gemini-3.8-flash`.
-
-Không còn lựa chọn chuyển qua nhà cung cấp LLM khác. PhoBERT NEW_1307 V5 (nếu được cấu hình) cùng Groq/Gemini tham gia đối chiếu rủi ro trong tính năng Theo dõi chat. PhoBERT không thể tự tạo cảnh báo đỏ; trong trường hợp hai mô hình cùng xác nhận một yêu cầu nhạy cảm hiện tại từ đối phương tới người dùng, kèm ít nhất hai dấu hiệu áp lực/giữ bí mật/ngăn xác minh, PhoBERT có thể nâng kết quả thấp lên mức cảnh báo cần chú ý (45/100). Cảnh báo rủi ro cao vẫn cần điểm cao từ LLM. Khi cả Groq và Gemini không trả kết quả hợp lệ, API báo chưa phân tích được; không tự gán kết quả an toàn.
+Server sử dụng duy nhất **OpenAI GPT-4.1 mini** thông qua OpenAI API. Không có OpenAI GPT-4.1 mini dự phòng và không có bộ quy tắc cục bộ giả lập kết quả AI khi API lỗi.
 
 Trong file `.env`:
 
 ```env
-GROQ_API_KEY=...
-GROQ_MODEL=qwen/qwen3.8-27b
-
-GEMINI_API_KEY=...
-GEMINI_MODEL=gemini-3.6-flash
-GEMINI_FALLBACK_MODEL=gemini-3.8-flash
-AI_TIMEOUT_SEC=30
+OPENAI_API_KEY=...
+OPENAI_MODEL=gpt-4.1-mini
+AI_TIMEOUT_SEC=45
 ```
 
-Không đưa API key vào APK hoặc GitHub. Đăng ký ChatGPT/Gemini trên ứng dụng tiêu dùng không tự động cấp API key hay hạn mức API.
+- Dùng API key tạo từ OpenAI API Platform; tài khoản ChatGPT tiêu dùng không tự động bao gồm hạn mức API.
+- Khóa chỉ đặt trong file `.env` ở máy chủ, không đưa vào APK hoặc GitHub.
+- Server dùng Chat Completions API, hỗ trợ nội dung văn bản, ảnh đầu vào và JSON mode cho các endpoint cần kết quả có cấu trúc.
+- Khi OpenAI trả lỗi, hết hạn mức, từ chối quyền truy cập hoặc timeout, API trả trạng thái lỗi/chưa phân tích được; server không đổi sang model khác và không tự kết luận nội dung an toàn.
+- PhoBERT NEW_1307 V5 (nếu được cấu hình) vẫn là tín hiệu phụ độc lập trong Theo dõi chat. PhoBERT không thay thế OpenAI và không tự tạo cảnh báo đỏ.
 
-**Lưu ý về Gemini:** quyền truy cập phụ thuộc trạng thái dự án Google AI Studio/Cloud và model mà API key được cấp. Nếu Gemini 3.6 Flash trả 403/404, kiểm tra chi tiết quyền truy cập và model; server thử model Gemini dự phòng nhưng không thể vượt qua giới hạn quyền ở cấp tài khoản/dự án.
+**Lưu ý vòng đời model:** tài liệu OpenAI hiện thông báo model `gpt-4.1-mini` dự kiến ngừng hỗ trợ ngày **14/01/2027**. Cấu hình này được giữ đúng theo yêu cầu hiện tại; cần lên kế hoạch chuyển model trước mốc đó.
 
 ### Cách hoạt động
 
-1. Gửi yêu cầu tới Groq trước.
-2. Nếu Groq lỗi hoặc trả kết quả không đúng schema, thử Gemini.
-3. Nếu Gemini cũng lỗi, lưu lý do lỗi đã lọc thông tin bí mật và trả trạng thái chưa phân tích được.
-4. Không có bộ quy tắc cục bộ nào được dùng để giả lập kết quả AI khi hai dịch vụ đều lỗi.
+1. Các endpoint AI của ScamShield gửi yêu cầu đến OpenAI bằng `OPENAI_API_KEY` và model `gpt-4.1-mini`.
+2. Những endpoint yêu cầu JSON sẽ bật JSON mode và kiểm tra lại cấu trúc kết quả trước khi sử dụng.
+3. Nếu nhà cung cấp không trả kết quả hợp lệ, server trả lỗi rõ ràng; không tự gán BENIGN/SAFE.
 
 ## PhoBERT NEW_1307 V5 FP32 — tín hiệu phụ cho Theo dõi chat
 
@@ -104,7 +98,7 @@ PHOBERT_TIMEOUT_SEC=20
 ```
 
 - Server gửi cùng nhóm tối đa 12 tin nhắn đã được người dùng đồng ý phân tích tới `POST /predict`, dùng Bearer token.
-- PhoBERT dự đoán nhãn hội thoại, ý định, hành động và các cờ ngữ cảnh; Groq/Gemini phân tích diễn biến, thời điểm, vai trò người nói và hành động được yêu cầu. Server hợp nhất hai kết quả: chỉ nâng lên cảnh báo cần chú ý (45/100) khi PhoBERT có độ tin cậy cao, xác định yêu cầu hiện tại từ đối phương với người dùng, LLM cũng xác nhận ngữ cảnh đó, hành động nhạy cảm khớp và có ít nhất hai cờ áp lực/giữ bí mật/ngăn xác minh đạt ngưỡng. Liên kết chia sẻ thông thường, lời kể quá khứ, câu trích dẫn hoặc một nhãn PhoBERT đơn lẻ không đủ để nâng cảnh báo.
+- PhoBERT dự đoán nhãn hội thoại, ý định, hành động và các cờ ngữ cảnh; OpenAI GPT-4.1 mini phân tích diễn biến, thời điểm, vai trò người nói và hành động được yêu cầu. Server hợp nhất hai kết quả: chỉ nâng lên cảnh báo cần chú ý (45/100) khi PhoBERT có độ tin cậy cao, xác định yêu cầu hiện tại từ đối phương với người dùng, LLM cũng xác nhận ngữ cảnh đó, hành động nhạy cảm khớp và có ít nhất hai cờ áp lực/giữ bí mật/ngăn xác minh đạt ngưỡng. Liên kết chia sẻ thông thường, lời kể quá khứ, câu trích dẫn hoặc một nhãn PhoBERT đơn lẻ không đủ để nâng cảnh báo.
 - Nếu PhoBERT mất kết nối, trả sai schema hoặc timeout, server tiếp tục gọi LLM và trả `phobert_status="unavailable"`; không coi lỗi mô hình là kết quả an toàn.
 - `GET /health` và `GET /admin/ai-status` chỉ báo `phobert_ai.available=true` khi endpoint inference xác nhận đã nạp đúng `NEW_1307_V5_FP32`. Có URL và API key chưa có nghĩa là mô hình đã chạy.
 
@@ -193,8 +187,8 @@ Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn
 
 ## Phân tích ảnh và khung hình video
 
-- `POST /api/analyze/media`: gửi ảnh tới Groq để đánh giá dấu hiệu bất thường; nếu Groq lỗi, server thử Gemini. Ảnh chỉ được xử lý trong bộ nhớ, không ghi vào cơ sở dữ liệu. Nếu cả hai AI lỗi, kết quả là `uncertain`, không kết luận ảnh an toàn.
-- `POST /api/analyze/video`: nhận chuỗi khung hình đã lấy mẫu, kiểm tra định dạng/thứ tự/dung lượng rồi gửi các khung hình tới Groq; Gemini là dự phòng. Đây là phân tích hình ảnh rời rạc, **không phải mô hình deepfake chuyên dụng**, không phân tích âm thanh hay chuyển động liên tục và không xác thực danh tính người gọi.
+- `POST /api/analyze/media`: gửi ảnh tới OpenAI GPT-4.1 mini để đánh giá dấu hiệu bất thường. Ảnh chỉ được xử lý trong bộ nhớ, không ghi vào cơ sở dữ liệu. Nếu AI lỗi, kết quả là `uncertain`, không kết luận ảnh an toàn.
+- `POST /api/analyze/video`: nhận chuỗi khung hình đã lấy mẫu, kiểm tra định dạng/thứ tự/dung lượng rồi gửi các khung hình tới OpenAI GPT-4.1 mini. Đây là phân tích hình ảnh rời rạc, **không phải mô hình deepfake chuyên dụng**, không phân tích âm thanh hay chuyển động liên tục và không xác thực danh tính người gọi.
 - Khi không đủ bằng chứng, kết quả phải là chưa xác minh.
 
 ## Tra cứu ngân hàng
@@ -210,7 +204,7 @@ kích thước tin nhắn; không lưu transcript. Ảnh không được lưu. Q
 
 
 Mở `/admin` từ chính máy chạy server và đăng nhập bằng `ADMIN_KEY`.
-Mục **AI & Hệ thống** hiển thị Groq là AI chính, Gemini là dự phòng, trạng thái nạp PhoBERT NEW_1307 V5, model, thời điểm gọi gần nhất,
+Mục **AI & Hệ thống** hiển thị OpenAI GPT-4.1 mini là nhà cung cấp AI duy nhất, trạng thái nạp PhoBERT NEW_1307 V5, model, thời điểm gọi gần nhất,
 lượt thành công/thất bại riêng cho **Theo dõi chat** và **Chatbot thông thường**,
 thời điểm server khởi động và tình trạng file TFLite. Thời gian hiển thị theo múi giờ Việt Nam.
 Số liệu lời gọi AI chỉ được giữ trong bộ nhớ của tiến trình server và đặt lại khi khởi động lại;
