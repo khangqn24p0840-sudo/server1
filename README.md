@@ -28,7 +28,7 @@ Lệnh sẽ in ra một địa chỉ dạng `https://xxxx.trycloudflare.com`. D�
 **B. Chạy lâu dài trên VPS** (có tên miền trỏ về VPS):
 
     cp .env.example .env        # cấu hình GROQ_API_KEY, GEMINI_API_KEY và ADMIN_KEY
-    # nếu cần: thêm VIRUSTOTAL_API_KEY, PHOBERT_URL và PHOBERT_API_KEY
+    # nếu cần: thêm VIRUSTOTAL_API_KEY
     # sửa tên miền trong Caddyfile
     docker compose up -d --build
 
@@ -59,68 +59,37 @@ Có thể upload trực tiếp qua API quản trị:
 
 Chỉ dùng HTTPS khi kết nối từ điện thoại. Nếu chỉ chạy `python server.py` trên máy tính để thử, dùng Cloudflare Tunnel hoặc hạ tầng HTTPS tương đương.
 
-## 4. Cấu hình AI chính và AI dự phòng
+## 4. Cấu hình AI
 
-Mặc định server dùng **Groq làm AI chính** và **Gemini 3.6 Flash làm AI dự phòng**.
-Có thể chuyển AI chính sang **OpenAI API** bằng `AI_PROVIDER=openai` hoặc bí danh
-`AI_PROVIDER=chatgpt`. Các nhà cung cấp đều được gọi từ server; không nhúng API key vào APK.
+Server chỉ sử dụng hai nhà cung cấp mô hình ngôn ngữ theo thứ tự cố định:
+
+1. **Groq là AI chính**. Model mặc định: `qwen/qwen3.8-27b`.
+2. **Gemini là AI dự phòng duy nhất**. Server chỉ gọi Gemini khi Groq lỗi, hết hạn mức, timeout hoặc không trả đúng định dạng mà endpoint yêu cầu. Model mặc định: `gemini-3.6-flash`; model dự phòng nội bộ của Gemini là `gemini-3.8-flash`.
+
+Không còn lựa chọn chuyển qua nhà cung cấp LLM khác. Server không dùng bộ phân loại PhoBERT hoặc bộ quy tắc từ khóa để thay thế kết quả AI. Khi cả Groq và Gemini không trả kết quả hợp lệ, API báo chưa phân tích được; không tự gán kết quả an toàn.
 
 Trong file `.env`:
 
 ```env
-AI_PROVIDER=groq
-AI_FALLBACK_PROVIDER=gemini
-AI_TIMEOUT_SEC=30
-
 GROQ_API_KEY=...
 GROQ_MODEL=qwen/qwen3.8-27b
 
 GEMINI_API_KEY=...
 GEMINI_MODEL=gemini-3.6-flash
 GEMINI_FALLBACK_MODEL=gemini-3.8-flash
-
-# Tùy chọn nếu muốn dùng Claude làm provider chính/dự phòng khác
-ANTHROPIC_API_KEY=...
-CLAUDE_MODEL=claude-sonnet-5
-
-OPENAI_API_KEY=...
-OPENAI_MODEL=gpt-6.1-sol
+AI_TIMEOUT_SEC=30
 ```
 
-**Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=chatgpt`
-hoặc `AI_PROVIDER=openai`. Hai giá trị này dùng cùng `OPENAI_API_KEY` và gọi OpenAI Responses API.
-Với cấu hình mặc định `AI_FALLBACK_PROVIDER=gemini`, khi Groq lỗi, server thử Gemini 3.6 Flash một lần. Có thể đặt rõ `AI_FALLBACK_PROVIDER=claude` nếu đã cấu hình `ANTHROPIC_API_KEY`.
-Khi đặt `AI_FALLBACK_PROVIDER=auto`, cặp tự động cũ vẫn được giữ: OpenAI/ChatGPT dùng Groq; Groq dùng Claude; Claude dùng Groq. Chỉ cần khởi động lại server để nạp cấu hình mới.
+Không đưa API key vào APK hoặc GitHub. Đăng ký ChatGPT/Gemini trên ứng dụng tiêu dùng không tự động cấp API key hay hạn mức API.
 
-### Cách hoạt động của failover
+**Lưu ý về Gemini:** quyền truy cập phụ thuộc trạng thái dự án Google AI Studio/Cloud và model mà API key được cấp. Nếu Gemini 3.6 Flash trả 403/404, kiểm tra chi tiết quyền truy cập và model; server thử model Gemini dự phòng nhưng không thể vượt qua giới hạn quyền ở cấp tài khoản/dự án.
 
-1. Server gọi provider chính trước.
-2. Nếu lỗi xác thực, hết hạn mức, quá tải, timeout, phản hồi rỗng hoặc lỗi API, server thử provider dự phòng một lần.
-3. Nếu dự phòng trả lời, ứng dụng vẫn nhận đúng schema cũ; dashboard ghi nhận model/provider thực tế đã trả lời.
-4. Nếu dự phòng cũng lỗi hoặc trả JSON sai định dạng cho tác vụ phân tích, server báo lỗi của cả hai; không tự coi hội thoại là an toàn.
+### Cách hoạt động
 
-Các provider `openrouter` và `gemini` vẫn được hỗ trợ làm provider chính hoặc dự phòng. Có thể chọn chúng bằng
-`AI_PROVIDER=openrouter` hoặc `AI_PROVIDER=gemini`; khi cần, đặt rõ `AI_FALLBACK_PROVIDER`.
-
-**Lưu ý quyền truy cập Gemini 3.6 Flash:** Google thông báo project mới hoặc không hoạt động bị chặn model này từ 19/11/2026; project đang hoạt động vẫn được dùng đến 28/01/2027. Nếu project không có quyền, hãy đổi `GEMINI_MODEL` sang model Gemini được API key của bạn hỗ trợ.
-
-### OpenAI / ChatGPT
-
-- `AI_PROVIDER=openai` và `AI_PROVIDER=chatgpt` là hai tên tương đương; provider thực tế trong dashboard hiển thị là `openai`.
-- Server gọi `POST https://api.openai.com/v1/responses`, gửi system instructions, text/ảnh đầu vào và đọc nội dung trả về.
-- Mặc định model là `gpt-6.1-sol`; có thể thay bằng model API khác được tài khoản API cho phép qua `OPENAI_MODEL`.
-- Dùng API key của OpenAI Platform, lưu trong `OPENAI_API_KEY`; tuyệt đối không đặt API key trong APK hoặc GitHub.
-- Yêu cầu phân tích dạng JSON bật định dạng JSON ở request; response được kiểm tra trước khi chấp nhận và trước khi quyết định fallback.
-
-**Lưu ý thanh toán:** đăng ký ChatGPT (ví dụ Plus) và OpenAI API có hệ thống thanh toán riêng. Có ChatGPT Plus không tự động cung cấp API key hoặc miễn phí API usage; cần cấu hình quyền truy cập và billing của API Platform riêng.
-
-### Chi phí và cấu hình
-
-Groq API, Claude API và OpenAI API có hạn mức/giá phụ thuộc tài khoản và model; không giả định dịch vụ miễn phí hoặc không giới hạn. Kiểm tra model ID và giá hiện hành trước khi đổi model trong `.env`.
-
-Trên Windows, chạy `chay-server.ps1`. Launcher đọc cấu hình trong `.env`, không ghi đè provider hay API key.
-Server tự nạp file `.env` qua `python-dotenv`; các biến môi trường của hệ điều hành/Docker có ưu tiên cao hơn.
-File `.env` thật nằm trong `.gitignore`; chỉ commit `.env.example`, không commit khóa bí mật.
+1. Gửi yêu cầu tới Groq trước.
+2. Nếu Groq lỗi hoặc trả kết quả không đúng schema, thử Gemini.
+3. Nếu Gemini cũng lỗi, lưu lý do lỗi đã lọc thông tin bí mật và trả trạng thái chưa phân tích được.
+4. Không có bộ quy tắc cục bộ nào được dùng để giả lập kết quả AI khi hai dịch vụ đều lỗi.
 
 ### Quét URL trong chat qua VirusTotal
 
@@ -191,129 +160,15 @@ các nguồn `accessibility`, `notification`, `sms` và `legacy` cũng được 
 Các endpoint `/api/chat`, `/api/analyze/text` và `/api/analyze/media` giữ nguyên giao thức hiện tại.
 Kết quả AI là chỉ báo rủi ro, không phải kết luận chắc chắn.
 
-## PhoBERT NEW_1307 V5 FP32 (tín hiệu phụ cho Theo dõi chat)
+## Phân tích ảnh và khung hình video
 
-Server Flask chính vẫn nhẹ và **không cài PyTorch/Transformers**. PhoBERT chạy như một dịch vụ suy luận riêng
-trên Colab hoặc máy chủ đủ RAM; server gọi dịch vụ qua HTTPS bằng token Bearer. Điều này tránh nạp checkpoint
-580 MB vào máy Windows cấu hình thấp. Chỉ bật tính năng sau khi đã đánh giá trên dữ liệu kiểm thử phù hợp.
+- `POST /api/analyze/media`: gửi ảnh tới Groq để đánh giá dấu hiệu bất thường; nếu Groq lỗi, server thử Gemini. Ảnh chỉ được xử lý trong bộ nhớ, không ghi vào cơ sở dữ liệu. Nếu cả hai AI lỗi, kết quả là `uncertain`, không kết luận ảnh an toàn.
+- `POST /api/analyze/video`: nhận chuỗi khung hình đã lấy mẫu, kiểm tra định dạng/thứ tự/dung lượng rồi gửi các khung hình tới Groq; Gemini là dự phòng. Đây là phân tích hình ảnh rời rạc, **không phải mô hình deepfake chuyên dụng**, không phân tích âm thanh hay chuyển động liên tục và không xác thực danh tính người gọi.
+- Khi không đủ bằng chứng, kết quả phải là chưa xác minh.
 
-Trong file `.env` của server Flask:
+## Tra cứu ngân hàng
 
-```env
-PHOBERT_URL=https://URL-HTTPS-CUA-DICH-VU-PHOBERT
-PHOBERT_API_KEY=CHUOI_BI_MAT_DAI_NGAU_NHIEN
-PHOBERT_TIMEOUT_SEC=20
-```
-Phần gọi PhoBERT đã được nối trong `POST /api/monitor/conversation`: khi hai biến URL/key hợp lệ,
-server gửi cùng nhóm tin nhắn tới `/predict`, kiểm tra nhãn/phản hồi rồi mới thêm các dự đoán thành
-tín hiệu phụ trong prompt của provider AI hiện được chọn. LLM vẫn là thành phần trả kết quả cuối. `/health` và
-`/admin/ai-status` báo `phobert_ai.available=true` chỉ khi dịch vụ xác nhận đúng mô hình đã nạp.
-Chỉ điền URL/key không có nghĩa mô hình đã chạy.
-
-Dịch vụ suy luận cung cấp `POST /predict` và `GET /health`. File `phobert_inference_service.py` trong repository
-là dịch vụ riêng; cài các thư viện trong `requirements-phobert.txt`, đặt `PHOBERT_MODEL_DIR` trỏ tới thư mục
-checkpoint FP32 có `best_model.pt`, `model_config.json`, `config.json` và tokenizer; đặt
-`PHOBERT_VNCORENLP_DIR` tới thư mục VnCoreNLP đã cài Java. Tiến trình suy luận cũng tự đọc file `.env`
-đặt cạnh script (hoặc nhận biến môi trường do hệ điều hành/container cấp); `PHOBERT_API_KEY` phải giống
-khóa ở server Flask. Các biến `PHOBERT_MODEL_DIR`, `PHOBERT_VNCORENLP_DIR`, `PHOBERT_HOST`,
-`PHOBERT_PORT` và `PHOBERT_THREADS` được dùng bởi tiến trình suy luận, không phải Flask server.
-
-Ví dụ thư mục checkpoint:
-`PhoBERT_Merged_1307_V5_MessageLocal_Run1/` — **không dùng** thư mục INT8 hoặc Selective INT8.
-Không tải checkpoint 580 MB lên GitHub và không đặt khóa vào repository.
-
-Khi đã cấu hình, endpoint `POST /api/monitor/conversation` gửi cùng nhóm tin nhắn tới PhoBERT FP32,
-sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào prompt như **tín hiệu phụ** cho provider AI hiện được chọn.
-LLM hiện tại vẫn trả kết quả API cuối cùng; PhoBERT không tự nâng/hạ điểm rủi ro và không thay thế LLM.
-Nếu dịch vụ PhoBERT lỗi hoặc timeout, server tiếp tục đường phân tích AI hiện có và trả
-`phobert_status=unavailable`; không biến lỗi thành kết quả BENIGN. `GET /health` và `/admin/ai-status`
-có trạng thái cấu hình và khả năng kết nối thực tế của PhoBERT; `available=true` chỉ khi dịch vụ từ xa báo
-đã nạp đúng mô hình NEW_1307 V5 FP32. Chỉ có URL và API key chưa được xem là dịch vụ sẵn sàng.
-
-**Quyền riêng tư:** khi bật kết nối này, transcript đã được người dùng cho phép phân tích sẽ được gửi thêm tới
-dịch vụ PhoBERT từ xa. Dịch vụ mẫu chỉ xử lý trong bộ nhớ và không ghi transcript xuống đĩa. Chỉ dùng URL HTTPS,
-giữ khóa Bearer bí mật và tắt `PHOBERT_URL` khi không cần. Kết quả PhoBERT là tín hiệu hỗ trợ, không phải kết luận
-xác thực; các thử nghiệm đã cho thấy mô hình FP32 vẫn có trường hợp bỏ sót.
-
-### Chạy dịch vụ PhoBERT trên Colab
-
-1. Mở một Colab runtime mới, mount Google Drive.
-2. Cài `requirements-phobert.txt` (PyTorch có sẵn trên Colab; nếu môi trường khác, cài PyTorch phù hợp riêng).
-3. Đặt `PHOBERT_MODEL_DIR` tới `MyDrive/ScamShield/PhoBERT_Merged_1307_V5_MessageLocal_Run1`,
-   `PHOBERT_VNCORENLP_DIR` tới `MyDrive/ScamShield/VnCoreNLP`, và tạo một `PHOBERT_API_KEY` bí mật.
-4. Chạy `python phobert_inference_service.py` ở cổng 8765, rồi tạo HTTPS tunnel tới cổng đó.
-5. Chép URL tunnel và cùng API key vào `.env` của server Flask, sau đó khởi động lại server.
-
-Runtime Colab và tunnel tạm thời có thể ngắt hoặc đổi URL; đây chỉ là cách thử nghiệm. Muốn dùng liên tục,
-hãy triển khai dịch vụ trên máy chủ riêng có đủ RAM và HTTPS.
-
-## DeepfakeBench: phân tích chuỗi khung hình video call
-
-Android chỉ gửi ảnh crop khuôn mặt sau khi người dùng bật riêng quyền phân tích video call.
-Client lấy tối đa 16 khung hình theo thứ tự thời gian (khoảng 1 khung/giây), giới hạn mỗi ảnh 250 KB
-và gửi tới `POST /api/analyze/video`. Server yêu cầu đăng nhập, kiểm tra chữ ký định dạng/dung lượng,
-không ghi ảnh xuống đĩa, rồi chuyển tiếp sang dịch vụ DeepfakeBench đã cấu hình.
-
-**DeepfakeBench là framework, không phải một checkpoint video dùng ngay.** ScamShield chọn FTCN làm
-điểm tích hợp video ban đầu. Cần triển khai một inference service tương thích trước khi bật:
-`DEEPFAKEBENCH_URL=https://<máy-chạy-detector>/predict`, cùng `DEEPFAKEBENCH_MODEL=ftcn`.
-Có thể đặt `DEEPFAKEBENCH_API_KEY` để bảo vệ dịch vụ. Không nhúng khóa này vào APK.
-
-### Giao thức của inference service
-
-Server gửi JSON dạng:
-```json
-{
-  "model": "ftcn",
-  "duration_ms": 15000,
-  "frames": [
-    {"timestamp_ms": 0, "mime": "image/jpeg", "data": "<base64>"},
-    {"timestamp_ms": 1000, "mime": "image/jpeg", "data": "<base64>"}
-  ]
-}
-```
-
-Dịch vụ cần trả JSON:
-```json
-{
-  "verdict": "likely_fake",
-  "confidence": "MEDIUM",
-  "fake_probability": 0.78,
-  "frames_analyzed": 16,
-  "model": "ftcn",
-  "note": "Temporal artifacts detected"
-}
-```
-
-`verdict` nhận `likely_fake`, `suspicious`, `likely_real` hoặc `uncertain`;
-`confidence` nhận `LOW`, `MEDIUM` hoặc `HIGH`. Ngưỡng phân loại phải được hiệu chỉnh trên tập kiểm thử
-độc lập của chính mô hình trước khi đưa vào sử dụng thực tế. Server chỉ chuyển tiếp kết quả đã kiểm tra,
-không tự suy ra kết luận từ `fake_probability`.
-
-Nếu chưa cấu hình URL, dịch vụ không hoạt động hoặc trả sai giao thức, API trả `uncertain` và ghi rõ
-video chưa được xác minh; không biến lỗi thành kết quả an toàn. Endpoint chỉ giữ dữ liệu trong bộ nhớ
-trong lúc xử lý và không lưu khung hình vào cơ sở dữ liệu.
-
-**Lưu ý về trọng số:** mã nguồn DeepfakeBench cung cấp framework và một số checkpoint, nhưng FTCN cần
-checkpoint detector đã huấn luyện cho deepfake; trọng số 3D ResNet-50 đi kèm chỉ là backbone khởi tạo,
-không phải bản hoàn chỉnh để nhận biết deepfake. Vì vậy không đặt `DEEPFAKEBENCH_URL` cho tới khi
-đã huấn luyện/đánh giá và triển khai đúng checkpoint FTCN. Trạng thái endpoint có trong `GET /health`
-ở trường `deepfake_ai`.
-
-
-
-## 3b. Tra cứu tài khoản ngân hàng (VietQR)
-
-Danh sách ngân hàng được tải từ API công khai VietQR. Tra tên chủ tài khoản yêu cầu
-credentials do quản trị viên cấu hình trên server (không nhúng vào APK):
-
-    VIETQR_CLIENT_ID=...
-    VIETQR_API_KEY=...
-
-Đặt hai biến này trong môi trường chạy server hoặc file .env do launcher nạp, sau đó khởi động lại.
-App gọi POST /api/bank/lookup qua máy chủ đã đăng nhập; server không lưu số tài khoản hay tên trả về.
-Tên chủ tài khoản chỉ giúp đối chiếu người nhận, không chứng minh tài khoản an toàn hoặc không liên quan lừa đảo.
-VietQR có thể giới hạn hỗ trợ theo ngân hàng và gói dịch vụ.
+Các endpoint cũ `/api/bank/list` và `/api/bank/lookup` được giữ lại để ứng dụng cũ nhận phản hồi HTTP 410. Server không gọi dịch vụ tra cứu ngân hàng bên ngoài.
 
 ## 4a. Trang quản trị và giám sát AI
 
@@ -324,7 +179,7 @@ kích thước tin nhắn; không lưu transcript. Ảnh không được lưu. Q
 
 
 Mở `/admin` từ chính máy chạy server và đăng nhập bằng `ADMIN_KEY`.
-Mục **AI & Hệ thống** hiển thị nhà cung cấp AI (mặc định OpenRouter Free), model, thời điểm gọi gần nhất,
+Mục **AI & Hệ thống** hiển thị Groq là AI chính, Gemini là dự phòng, model, thời điểm gọi gần nhất,
 lượt thành công/thất bại riêng cho **Theo dõi chat** và **Chatbot thông thường**,
 thời điểm server khởi động và tình trạng file TFLite. Thời gian hiển thị theo múi giờ Việt Nam.
 Số liệu lời gọi AI chỉ được giữ trong bộ nhớ của tiến trình server và đặt lại khi khởi động lại;
