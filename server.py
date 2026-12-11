@@ -142,7 +142,7 @@ ANTHROPIC_API_KEY = (
     os.environ.get("ANTHROPIC_API_KEY", "").strip()
     or os.environ.get("CLAUDE_API_KEY", "").strip()
 )
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5").strip()
+CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5").strip()
 
 # Legacy provider adapters are kept so old deployments can still switch by env value.
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
