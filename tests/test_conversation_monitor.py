@@ -80,8 +80,8 @@ class ConversationMonitorApiTests(unittest.TestCase):
     def setUp(self):
         server._hits.clear()
         server.set_gemini_failure(None, None)
-        server._GEMINI_LOCAL.provider_used = "groq"
-        server._GEMINI_LOCAL.model_used = "qwen/qwen3.8-27b"
+        server._GEMINI_LOCAL.provider_used = "openai"
+        server._GEMINI_LOCAL.model_used = "gpt-4.1-mini"
 
     def register(self, enable_monitor=True):
         email = f"monitor-{uuid.uuid4().hex[:8]}@example.test"
@@ -140,7 +140,7 @@ class ConversationMonitorApiTests(unittest.TestCase):
              "sender_role": "OTHER", "sender_confidence": 0.88, "source": "social",
              "timestamp": None, "observed_at": 2000},
         ]
-        with patch.multiple(server, GROQ_API_KEY="groq-test-key", GEMINI_API_KEY="gemini-test-key"), \
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \
              patch.object(server, "ai_generate", return_value=raw) as ai_call:
             response = self.client.post(
                 "/api/monitor/conversation", json={"messages": messages}, headers=headers
@@ -155,7 +155,7 @@ class ConversationMonitorApiTests(unittest.TestCase):
         self.assertEqual(result["actor"], "OTHER")
         self.assertEqual(result["target"], "USER")
         self.assertTrue(result["ai"])
-        self.assertEqual(result["ai_provider"], "groq")
+        self.assertEqual(result["ai_provider"], "openai")
         prompt = ai_call.call_args.args[1]
         self.assertIn('"sender_role": "SELF"', prompt)
         self.assertIn('"sender_role": "OTHER"', prompt)
@@ -179,7 +179,7 @@ class ConversationMonitorApiTests(unittest.TestCase):
             "behavior_patterns": ["Chuyển từ thân thiện sang thúc ép."],
             "open_questions": [],
         })
-        with patch.multiple(server, GROQ_API_KEY="groq-test-key", GEMINI_API_KEY="gemini-test-key"), \
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \
              patch.object(server, "ai_generate", return_value=raw) as ai_call:
             response = self.client.post(
                 "/api/monitor/conversation",
@@ -203,7 +203,7 @@ class ConversationMonitorApiTests(unittest.TestCase):
 
     def test_monitor_rejects_more_than_twelve_messages(self):
         headers = self.register()
-        with patch.multiple(server, GROQ_API_KEY="groq-test-key", GEMINI_API_KEY="gemini-test-key"):
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [{"sender": "A", "text": "Xin chào", "timestamp": i} for i in range(13)]},
@@ -211,21 +211,21 @@ class ConversationMonitorApiTests(unittest.TestCase):
             )
         self.assertEqual(response.status_code, 400)
 
-    def test_monitor_returns_error_when_both_ai_keys_are_missing(self):
+    def test_monitor_returns_error_when_openai_key_is_missing(self):
         headers = self.register()
-        with patch.multiple(server, GROQ_API_KEY="", GEMINI_API_KEY=""):
+        with patch.multiple(server, OPENAI_API_KEY=""):
             response = self.client.post(
                 "/api/monitor/conversation",
                 json={"messages": [{"sender": "Người gửi", "text": "Nội dung thử", "timestamp": 1000}]},
                 headers=headers,
             )
         self.assertEqual(response.status_code, 503)
-        self.assertIn("GROQ_API_KEY", response.get_json()["error"])
+        self.assertIn("OPENAI_API_KEY", response.get_json()["error"])
 
     def test_monitor_does_not_store_transcript_text_in_ai_activity(self):
         headers = self.register()
         secret_text = "Nội dung thử KHONG_LUU_TRANSCRIPT_89321"
-        with patch.multiple(server, GROQ_API_KEY="groq-test-key", GEMINI_API_KEY="gemini-test-key"), \
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \
              patch.object(server, "ai_generate", return_value=monitor_result()):
             response = self.client.post(
                 "/api/monitor/conversation",
@@ -291,30 +291,29 @@ class TextAnalysisApiTests(unittest.TestCase):
 
 
 class AdminAiStatusTests(unittest.TestCase):
-    def test_health_and_admin_status_report_groq_as_primary_and_gemini_as_backup(self):
+    def test_health_and_admin_status_report_openai_as_only_provider(self):
         health = server.app.test_client().get("/health").get_json()
-        self.assertEqual(health["ai_primary_provider"], "groq")
-        self.assertEqual(health["ai_fallback_provider"], "gemini")
+        self.assertEqual(health["ai_primary_provider"], "openai")
+        self.assertEqual(health["ai_fallback_provider"], None)
         self.assertEqual(health["phobert_ai"]["mode"], "disabled")
 
         server.app.config.update(TESTING=True)
         client = server.app.test_client()
-        server._GEMINI_LOCAL.provider_used = "groq"
-        server._GEMINI_LOCAL.model_used = "qwen/qwen3.8-27b"
+        server._GEMINI_LOCAL.provider_used = "openai"
+        server._GEMINI_LOCAL.model_used = "gpt-4.1-mini"
         server.record_ai_status("monitor", "success", server.time.perf_counter() - 0.01)
         with patch.multiple(
             server, ADMIN_KEY="test-admin-key",
-            GROQ_API_KEY="groq-test-key", GEMINI_API_KEY="gemini-test-key",
+            OPENAI_API_KEY="openai-test-key",
         ):
             response = client.get("/admin/ai-status", headers={"X-Admin-Key": "test-admin-key"})
         self.assertEqual(response.status_code, 200, response.get_json())
         data = response.get_json()
         self.assertTrue(data["server"]["ok"])
         self.assertTrue(data["ai_service"]["configured"])
-        self.assertEqual(data["ai_service"]["primary_provider"], "groq")
-        self.assertEqual(data["ai_service"]["fallback_provider"], "gemini")
-        self.assertTrue(data["groq_ai"]["configured"])
-        self.assertTrue(data["gemini_ai"]["configured"])
+        self.assertEqual(data["ai_service"]["primary_provider"], "openai")
+        self.assertEqual(data["ai_service"]["fallback_provider"], None)
+        self.assertTrue(data["openai_ai"]["configured"])
 
 
 if __name__ == "__main__":
