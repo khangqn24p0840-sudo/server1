@@ -131,7 +131,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = os.environ.get("DB_PATH", str(DATA_DIR / "scamshield.db"))
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")               # để trống = tắt API quản trị
 # Provider selector: changing only AI_PROVIDER switches the primary provider.
-# AI_FALLBACK_PROVIDER=auto pairs Groq <-> Claude.
+# Default fallback: Groq -> Gemini; set AI_FALLBACK_PROVIDER=auto to restore automatic provider pairing.
 AI_PROVIDER = os.environ.get("AI_PROVIDER", "groq").strip().lower()
 AI_FALLBACK_PROVIDER = os.environ.get("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
 AI_TIMEOUT_SEC = max(5, min(60, int(os.environ.get("AI_TIMEOUT_SEC", "30"))))
