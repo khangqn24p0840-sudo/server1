@@ -7,7 +7,7 @@ danh sách số lừa đảo cộng đồng, thống kê ẩn danh (chỉ khi ng
 
     # Windows PowerShell
     Copy-Item .env.example .env
-    # Mở .env, điền OPENROUTER_API_KEY và ADMIN_KEY (các key khác là tùy chọn)
+    # Mở .env, điền GROQ_API_KEY, ANTHROPIC_API_KEY và ADMIN_KEY
     python -m venv .venv
     .\.venv\Scripts\python.exe -m pip install -r requirements.txt
     .\.venv\Scripts\python.exe server.py
@@ -27,7 +27,7 @@ Lệnh sẽ in ra một địa chỉ dạng `https://xxxx.trycloudflare.com`. D�
 
 **B. Chạy lâu dài trên VPS** (có tên miền trỏ về VPS):
 
-    cp .env.example .env        # cấu hình OPENROUTER_API_KEY và ADMIN_KEY
+    cp .env.example .env        # cấu hình GROQ_API_KEY, ANTHROPIC_API_KEY và ADMIN_KEY
     # nếu cần: thêm VIRUSTOTAL_API_KEY, PHOBERT_URL và PHOBERT_API_KEY
     # sửa tên miền trong Caddyfile
     docker compose up -d --build
@@ -59,33 +59,48 @@ Có thể upload trực tiếp qua API quản trị:
 
 Chỉ dùng HTTPS khi kết nối từ điện thoại. Nếu chỉ chạy `python server.py` trên máy tính để thử, dùng Cloudflare Tunnel hoặc hạ tầng HTTPS tương đương.
 
-## 4. Cấu hình OpenRouter miễn phí và Theo dõi chat
+## 4. Cấu hình AI chính và AI dự phòng
 
-Mặc định server dùng **OpenRouter Free Models Router** với model cố định `openrouter/free`.
-Server gọi API tương thích OpenAI tại `https://openrouter.ai/api/v1/chat/completions`; không cần SDK bổ sung.
-OpenRouter tự chọn model miễn phí phù hợp với loại đầu vào, bao gồm văn bản hoặc ảnh. Mỗi phản hồi có trường
-`model` cho biết model miễn phí thực tế đã xử lý yêu cầu; thông tin này xuất hiện trong dashboard quản trị.
+Mặc định server dùng **Groq làm AI chính** và **Claude (Anthropic) làm AI dự phòng**.
+Hai dịch vụ đều được gọi từ server, không nhúng API key vào APK.
 
-Trên Windows có thể dùng `chay-openrouter.ps1` cùng thư mục `server.py`; launcher hỏi OpenRouter API Key và Admin Key ở chế độ ẩn rồi chạy server. File này không ghi đè `chay.ps1` hiện tại.
-
-Cấu hình hai biến trong file `.env` ở cùng thư mục với `server.py` hoặc trong môi trường chạy server:
+Trong file `.env`:
 
 ```env
-AI_PROVIDER=openrouter
-OPENROUTER_API_KEY=KHOA_OPENROUTER_CUA_BAN
+AI_PROVIDER=groq
+AI_FALLBACK_PROVIDER=auto
+AI_TIMEOUT_SEC=30
+
+GROQ_API_KEY=...
+GROQ_MODEL=openai/gpt-oss-120b
+
+ANTHROPIC_API_KEY=...
+CLAUDE_MODEL=claude-sonnet-5-5
 ```
 
-**Giới hạn của gói miễn phí:** OpenRouter hiện công bố mức mặc định 20 yêu cầu/phút và 50 yêu cầu/ngày cho free variants
-(không mua credit); yêu cầu thất bại cũng có thể tính vào hạn mức ngày. Hạn mức có thể thay đổi theo tài khoản.
-Khi gặp HTTP 429/503, ScamShield ghi rõ lý do rồi dùng bộ quy tắc cục bộ. Server không lặp gọi nhiều lần và không tự chuyển
-sang model trả phí. OpenRouter tự thực hiện định tuyến nhà cung cấp ở phía họ.
+**Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=claude`.
+Khi `AI_FALLBACK_PROVIDER=auto`, hệ thống tự đảo vai trò: Claude chính thì Groq dự phòng;
+Groq chính thì Claude dự phòng. Chỉ cần khởi động lại server để nạp cấu hình mới.
+Có thể đặt `AI_FALLBACK_PROVIDER=gemini` hoặc một provider hợp lệ khác nếu cần cấu hình riêng.
 
-`GEMINI_API_KEY`, `GEMINI_MODEL` và `GEMINI_FALLBACK_MODEL` vẫn được giữ cho trường hợp quản trị viên chủ động
-chọn `AI_PROVIDER=gemini`. Chúng **không được gọi tự động** khi `AI_PROVIDER=openrouter`, kể cả khi thiếu OpenRouter Key.
+### Cách hoạt động của failover
 
-Server tự nạp file `.env` bằng `python-dotenv` khi chạy trực tiếp. Biến môi trường do hệ điều hành/Docker đặt
-được ưu tiên hơn giá trị trong file. File `.env` nằm trong `.gitignore`; chỉ commit `.env.example`, không commit
-file chứa API key thật. Launcher Windows `chay-openrouter.ps1` tự tạo `.env` từ mẫu nếu chưa có.
+1. Server gọi provider chính trước.
+2. Nếu lỗi xác thực, hết hạn mức, quá tải, timeout, phản hồi rỗng hoặc lỗi API, server thử provider dự phòng một lần.
+3. Nếu dự phòng trả lời, ứng dụng vẫn nhận đúng schema cũ; dashboard ghi nhận model/provider thực tế đã trả lời.
+4. Nếu cả hai cùng lỗi, server trả chẩn đoán gồm lỗi của cả hai provider; không tự coi hội thoại là an toàn.
+
+Các provider cũ `openrouter` và `gemini` vẫn được giữ để tương thích. Có thể chọn chúng bằng
+`AI_PROVIDER=openrouter` hoặc `AI_PROVIDER=gemini`; khi cần, đặt rõ `AI_FALLBACK_PROVIDER`.
+
+**Lưu ý model và chi phí:** Groq API và Claude API cần API key riêng, hạn mức/giá phụ thuộc tài khoản và model.
+Mặc định Groq dùng model production `openai/gpt-oss-120b`; Claude dùng `claude-sonnet-5-5`.
+Không giả định hai dịch vụ miễn phí hoặc có hạn mức không giới hạn. Model có thể được nhà cung cấp thay đổi;
+kiểm tra danh sách model hiện hành trước khi đổi model trong `.env`.
+
+Trên Windows, chạy `chay-server.ps1`. Launcher đọc cấu hình trong `.env`, không ghi đè provider hay API key.
+Server tự nạp file `.env` qua `python-dotenv`; các biến môi trường của hệ điều hành/Docker có ưu tiên cao hơn.
+File `.env` thật nằm trong `.gitignore`; chỉ commit `.env.example`, không commit khóa bí mật.
 
 ### Quét URL trong chat qua VirusTotal
 
@@ -171,7 +186,7 @@ PHOBERT_TIMEOUT_SEC=20
 ```
 Phần gọi PhoBERT đã được nối trong `POST /api/monitor/conversation`: khi hai biến URL/key hợp lệ,
 server gửi cùng nhóm tin nhắn tới `/predict`, kiểm tra nhãn/phản hồi rồi mới thêm các dự đoán thành
-tín hiệu phụ trong prompt OpenRouter/Gemini. LLM vẫn là thành phần trả kết quả cuối. `/health` và
+tín hiệu phụ trong prompt của provider AI hiện được chọn. LLM vẫn là thành phần trả kết quả cuối. `/health` và
 `/admin/ai-status` báo `phobert_ai.available=true` chỉ khi dịch vụ xác nhận đúng mô hình đã nạp.
 Chỉ điền URL/key không có nghĩa mô hình đã chạy.
 
@@ -188,7 +203,7 @@ Ví dụ thư mục checkpoint:
 Không tải checkpoint 580 MB lên GitHub và không đặt khóa vào repository.
 
 Khi đã cấu hình, endpoint `POST /api/monitor/conversation` gửi cùng nhóm tin nhắn tới PhoBERT FP32,
-sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào prompt như **tín hiệu phụ** cho OpenRouter/Gemini.
+sau đó đưa các nhãn Intent/Action/Flags và dự đoán hội thoại vào prompt như **tín hiệu phụ** cho provider AI hiện được chọn.
 LLM hiện tại vẫn trả kết quả API cuối cùng; PhoBERT không tự nâng/hạ điểm rủi ro và không thay thế LLM.
 Nếu dịch vụ PhoBERT lỗi hoặc timeout, server tiếp tục đường phân tích AI hiện có và trả
 `phobert_status=unavailable`; không biến lỗi thành kết quả BENIGN. `GET /health` và `/admin/ai-status`
