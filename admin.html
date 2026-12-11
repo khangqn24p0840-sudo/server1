@@ -672,7 +672,7 @@ async function loadAiStatus() {
     sys.append(statusLine("Dung lượng model",d.ml_model.available ? (Math.round(d.ml_model.bytes/1024)+" KB") : "—",d.ml_model.available));
     sys.append(statusLine("Phiên bản model",d.ml_model.version || "Chưa đặt",d.ml_model.available));
     const summary = $("#dash-ai-summary");
-    if (summary) summary.textContent = d.ai_service.configured ? (d.ai_service.provider.toUpperCase() + " đã được cấu hình. Tình trạng phân tích thực tế được thống kê riêng bên dưới.") : "Chưa cấu hình API Key cho nhà cung cấp AI đã chọn; hệ thống đang dùng bộ quy tắc cục bộ.";
+    if (summary) summary.textContent = d.ai_service.configured ? (d.ai_service.provider.toUpperCase() + " đã được cấu hình. Tình trạng phân tích thực tế được thống kê riêng bên dưới.") : "Chưa cấu hình API key cho Groq hoặc Gemini; AI chưa thể phân tích và không có bộ quy tắc thay thế.";
     const pills = $("#dash-ai-pills");
     if (pills) {
       pills.replaceChildren();
