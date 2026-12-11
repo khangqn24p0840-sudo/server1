@@ -400,5 +400,74 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(server.ai_provider_used(), "claude")
 
 
+    def test_gemini_requests_json_mode_for_structured_analysis(self):
+        gemini_payload = {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": '{"risk_score":12,"summary":"Bình thường"}'
+                    }]
+                }
+            }]
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="gemini",
+            AI_FALLBACK_PROVIDER="",
+            GEMINI_API_KEY="gemini-test-key",
+            GEMINI_MODEL="gemini-3.6-flash",
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=as_response(gemini_payload)
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", "Kiểm tra hội thoại")
+
+        self.assertIn('"risk_score":12', answer)
+        request_body = json.loads(call.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(
+            request_body["generationConfig"]["responseMimeType"],
+            "application/json",
+        )
+        self.assertEqual(server.ai_provider_used(), "gemini")
+
+    def test_malformed_gemini_fallback_does_not_inherit_groq_http_403(self):
+        groq_failure = urllib.error.HTTPError(
+            "https://api.groq.com/openai/v1/chat/completions",
+            403, "Forbidden", {}, io.BytesIO(b'{"error":{"message":"forbidden"}}')
+        )
+        malformed_gemini_payload = {
+            "candidates": [{
+                "content": {"parts": [{"text": "Tôi nghĩ cuộc trò chuyện này bình thường."}]}
+            }]
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="groq",
+            AI_FALLBACK_PROVIDER="gemini",
+            GROQ_API_KEY="groq-test-key",
+            GROQ_MODEL="qwen/qwen3.8-27b",
+            GEMINI_API_KEY="gemini-test-key",
+            GEMINI_MODEL="gemini-3.6-flash",
+        ), patch.object(
+            server.urllib.request, "urlopen",
+            side_effect=[groq_failure, as_response(malformed_gemini_payload)],
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", "Kiểm tra hội thoại")
+
+        self.assertIsNone(answer)
+        self.assertEqual(call.call_count, 2)
+        gemini_request = json.loads(call.call_args_list[1].args[0].data.decode("utf-8"))
+        self.assertEqual(
+            gemini_request["generationConfig"]["responseMimeType"],
+            "application/json",
+        )
+        # Gemini returned HTTP 200 with invalid output, not HTTP 403.
+        self.assertIsNone(server.gemini_failure_code())
+        reason = server.gemini_failure_reason()
+        self.assertIn("AI chính (groq)", reason)
+        self.assertIn("HTTP 403", reason)
+        self.assertIn("AI dự phòng (gemini)", reason)
+        self.assertIn("không đúng JSON", reason)
+
+
 if __name__ == "__main__":
     unittest.main()

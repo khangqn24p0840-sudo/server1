@@ -2480,10 +2480,22 @@ def gemini(system, content, max_tokens=700):
     else:
         parts = [{"text": str(content)[:MAX_TEXT * 3]}]
 
+    generation_config = {
+        "maxOutputTokens": max(128, min(int(max_tokens), 4096))
+    }
+    # Gemini defaults to plain text. Explicitly request JSON whenever the caller's
+    # contract requires structured output (monitoring, media, and risk analysis).
+    expects_json = bool(re.search(
+        r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)",
+        str(system),
+    ))
+    if expects_json:
+        generation_config["responseMimeType"] = "application/json"
+
     payload = {
         "systemInstruction": {"parts": [{"text": str(system)[:12000]}]},
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"maxOutputTokens": max(128, min(int(max_tokens), 4096))}
+        "generationConfig": generation_config,
     }
     reasons = {
         400: "Gemini từ chối yêu cầu (HTTP 400). Kiểm tra định dạng nội dung gửi lên.",
@@ -2659,7 +2671,10 @@ def ai_generate(system, content, max_tokens=700):
         "AI chính (" + primary + "): " + primary_reason
         + " | AI dự phòng (" + fallback + "): " + fallback_reason
     )
-    set_gemini_failure(combined, fallback_code if fallback_code is not None else primary_code)
+    # The HTTP status belongs to the provider that ultimately failed.
+    # Do not attach the primary provider's 403 to a malformed (but HTTP-200)
+    # fallback response; the primary error remains in the combined explanation.
+    set_gemini_failure(combined, fallback_code)
     return None
 
 
