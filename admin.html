@@ -215,7 +215,7 @@ table{font-size:13px}th,td{border-color:#2b3767}th{color:#9baad2}td{color:#dbe3f
               <div class="service-network" id="dash-system">
                 <div class="network-node"><span>◉</span><b>Server API</b><small>Đang kiểm tra</small></div>
                 <div class="network-link"></div>
-                <div class="network-node"><span>✦</span><b>OpenRouter AI</b><small>Đang kiểm tra</small></div>
+                <div class="network-node"><span>✦</span><b>AI chính + dự phòng</b><small>Đang kiểm tra</small></div>
                 <div class="network-link"></div>
                 <div class="network-node"><span>▦</span><b>ML TFLite</b><small>Đang kiểm tra</small></div>
               </div>
@@ -280,7 +280,7 @@ table{font-size:13px}th,td{border-color:#2b3767}th{color:#9baad2}td{color:#dbe3f
       <div class="row"><b>Giám sát AI & máy chủ</b><span style="flex:1"></span><span class="mu" id="ai-updated">Đang tải…</span><button id="ai-refresh">Làm mới</button></div>
       <div class="stats" id="ai-cards"></div>
       <div class="grid2">
-        <div class="card"><h3>Nhà cung cấp AI – OpenRouter Free</h3><div id="ai-gemini"></div></div>
+        <div class="card"><h3>Nhà cung cấp AI và dự phòng</h3><div id="ai-gemini"></div></div>
         <div class="card"><h3>Theo dõi chat – phân tích hội thoại</h3><div id="ai-monitor"></div></div>
         <div class="card"><h3>Chatbot thông thường</h3><div id="ai-chat"></div></div>
         <div class="card"><h3>Máy chủ & model ML</h3><div id="ai-system"></div></div>
@@ -647,13 +647,16 @@ async function loadAiStatus() {
   try {
     const d = await api("GET", "/admin/ai-status");
     const cards = $("#ai-cards"); cards.replaceChildren();
-    [["OpenRouter", d.ai_service.configured ? "Đã cấu hình" : "Chưa cấu hình", d.ai_service.configured, "all"],
+    [["AI chính: " + String(d.ai_service.primary_provider || d.ai_service.provider).toUpperCase(), d.ai_service.primary_configured ? "Đã cấu hình" : "Thiếu API key", d.ai_service.primary_configured, "all"],
+     ["AI dự phòng: " + String(d.ai_service.fallback_provider || "không đặt").toUpperCase(), d.ai_service.fallback_configured ? "Đã cấu hình" : "Chưa cấu hình", d.ai_service.fallback_configured, "all"],
      ["Theo dõi chat", d.monitor_chat.requests + " yêu cầu", d.monitor_chat.last_result === "Thành công", "monitor"],
      ["Chatbot", d.normal_chat.requests + " yêu cầu", d.normal_chat.last_result === "Thành công", "chat"],
      ["Model ML", d.ml_model.available ? "Đã có file" : "Chưa có file", d.ml_model.available, "all"]]
       .forEach(([name,value,ok,feature]) => cards.append(el("button",{type:"button",className:"card stat ai-stat-card",title:"Mở dashboard chi tiết",onclick:()=>openAiDetail(feature)},el("b",{textContent:value}),el("span",{textContent:name}),el("small",{textContent:"Xem chi tiết →"}))));
     const g=$("#ai-gemini"); g.replaceChildren();
-    g.append(statusLine("Nhà cung cấp",d.ai_service.provider.toUpperCase(),d.ai_service.configured));
+    g.append(statusLine("AI chính",String(d.ai_service.primary_provider || d.ai_service.provider).toUpperCase(),!!d.ai_service.primary_configured));
+     g.append(statusLine("AI dự phòng",String(d.ai_service.fallback_provider || "Không bật").toUpperCase(),!!d.ai_service.fallback_configured));
+     g.append(statusLine("Provider xử lý thực tế",d.ai_service.provider.toUpperCase(),d.ai_service.configured));
     g.append(statusLine("Model",d.ai_service.model || "Không dùng AI từ xa",d.ai_service.configured));
     g.append(statusLine("AI media",d.media_ai.configured ? "Đã bật theo cấu hình" : "Chưa bật",d.media_ai.configured));
     g.append(statusLine("AI gọi gần nhất",fmt(d.ai_service.last_call_at),!!d.ai_service.last_call_at));
@@ -678,7 +681,7 @@ async function loadAiStatus() {
     }
     const network = $("#dash-system");
     if (network) {
-      const nodes = [["Server API",d.server.ok,fmt(d.server.time)],["OpenRouter AI",d.ai_service.configured,d.ai_service.last_call_at?fmt(d.ai_service.last_call_at):"Chưa có lượt gọi"],["ML TFLite",d.ml_model.available,d.ml_model.version || "Chưa phát hành"]];
+      const nodes = [["Server API",d.server.ok,fmt(d.server.time)],["AI: " + String(d.ai_service.provider || "rules").toUpperCase(),d.ai_service.configured,d.ai_service.last_call_at?fmt(d.ai_service.last_call_at):"Chưa có lượt gọi"],["ML TFLite",d.ml_model.available,d.ml_model.version || "Chưa phát hành"]];
       network.replaceChildren();
       nodes.forEach(([label,ok,detail],i) => {
         if(i) network.append(el("div",{className:"network-link"}));
