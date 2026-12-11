@@ -602,7 +602,7 @@ def configured_ai_provider():
 
 
 def provider_is_configured():
-    primary = str(AI_PROVIDER or "").strip().lower()
+    primary = normalize_ai_provider(AI_PROVIDER)
     fallback = resolve_fallback_provider()
     return bool(
         (primary in AI_PROVIDER_NAMES and provider_api_key(primary))
@@ -2960,7 +2960,7 @@ def monitor_consent_api():
 @app.post("/api/monitor/conversation")
 @auth
 def monitor_conversation_api():
-    """Analyze one selected tracked conversation with Gemini; transcript is not stored server-side."""
+    """Analyze one selected tracked conversation with the configured AI provider; transcript is not stored server-side."""
     rate_limit(("monitor_conversation", g.user["id"]), 12, per=60)
     consent = db().execute(
         "SELECT enabled FROM monitor_settings WHERE user_id=?",
@@ -2970,8 +2970,9 @@ def monitor_conversation_api():
         raise ApiError("Bạn chưa đồng ý bật phân tích hội thoại tự động.", 403)
 
     if not provider_is_configured():
-        _GEMINI_LOCAL.provider_used = AI_PROVIDER if AI_PROVIDER in AI_PROVIDER_NAMES else "rules"
-        _GEMINI_LOCAL.model_used = provider_model_name(AI_PROVIDER)
+        primary_provider = normalize_ai_provider(AI_PROVIDER)
+        _GEMINI_LOCAL.provider_used = primary_provider if primary_provider in AI_PROVIDER_NAMES else "rules"
+        _GEMINI_LOCAL.model_used = provider_model_name(primary_provider)
         required_key = provider_key_name(AI_PROVIDER)
         fallback = resolve_fallback_provider()
         fallback_note = (
