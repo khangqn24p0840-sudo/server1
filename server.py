@@ -56,8 +56,8 @@ SERVER_STARTED_AT = int(time.time())
 _AI_STATUS_LOCK = threading.Lock()
 _GEMINI_LOCAL = threading.local()
 _AI_STATUS = {
-    "monitor": {"requests": 0, "success": 0, "failures": 0, "last_at": None, "last_result": "Chưa có lượt phân tích", "last_ms": None, "last_failure_reason": None},
-    "chat": {"requests": 0, "success": 0, "failures": 0, "last_at": None, "last_result": "Chưa có lượt chat", "last_ms": None, "last_failure_reason": None},
+    "monitor": {"requests": 0, "success": 0, "failures": 0, "last_at": None, "last_result": "Chưa có lượt phân tích", "last_ms": None, "last_failure_reason": None, "last_provider": None, "last_model": None},
+    "chat": {"requests": 0, "success": 0, "failures": 0, "last_at": None, "last_result": "Chưa có lượt chat", "last_ms": None, "last_failure_reason": None, "last_provider": None, "last_model": None},
 }
 
 def set_gemini_failure(reason, code=None):
@@ -97,6 +97,8 @@ def record_ai_status(feature, outcome, started=None, request_preview="", failure
         failure_reason = None
         provider_code = None
     safe_preview = sanitize_ai_preview(request_preview)
+    used_provider = ai_provider_used()
+    used_model = ai_model_used()
     with _AI_STATUS_LOCK:
         item = _AI_STATUS[feature]
         item["requests"] += 1
@@ -105,11 +107,13 @@ def record_ai_status(feature, outcome, started=None, request_preview="", failure
         item["last_result"] = "Thành công" if success else "Thất bại"
         item["last_ms"] = elapsed
         item["last_failure_reason"] = failure_reason
+        item["last_provider"] = used_provider
+        item["last_model"] = used_model
     # Store a short, masked preview only. Never persist transcripts, image bytes, user IDs or emails.
     try:
         with sqlite3.connect(DB_PATH, timeout=5) as conn:
-            provider = ai_provider_used()
-            model = ai_model_used()
+            provider = used_provider
+            model = used_model
             conn.execute(
                 "INSERT INTO ai_activity(feature,status,ts,duration_ms,request_preview,failure_reason,provider_code,provider,model) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
@@ -682,8 +686,14 @@ def admin_ai_status():
     phobert_status = phobert_health_status()
     provider_status = {
         "configured": provider_is_configured(),
-        "provider": configured_ai_provider(),
-        "model": configured_ai_model(),
+        "provider": (
+            latest[1].get("last_provider") or configured_ai_provider()
+            if latest[1] else configured_ai_provider()
+        ),
+        "model": (
+            latest[1].get("last_model") or configured_ai_model()
+            if latest[1] else configured_ai_model()
+        ),
         "primary_provider": AI_PROVIDER,
         "primary_configured": bool(provider_api_key(AI_PROVIDER)),
         "fallback_provider": resolve_fallback_provider(),
