@@ -657,7 +657,7 @@ def admin_ai_status():
         server={"ok": True, "time": int(time.time()), "started_at": SERVER_STARTED_AT},
         ai_service=provider_status,
         openai_ai={"configured": bool(OPENAI_API_KEY), "model": OPENAI_MODEL},
-        gemini=provider_status,  # legacy response alias for older admin pages
+        openai=provider_status,  # alias used by older provider-neutral admin clients
         media_ai={"configured": provider_is_configured()},
         phobert_ai=phobert_status,
         virustotal_ai={"configured": bool(VIRUSTOTAL_API_KEY), "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured"},
@@ -2137,7 +2137,7 @@ CHAT_SYSTEM = (
 
 
 def normalize_conversation_memory(value):
-    """Bound the device-local conversation memory returned by Gemini."""
+    """Bound the device-local conversation memory returned by OpenAI GPT-4.1 mini."""
     if not isinstance(value, dict):
         value = {}
 
@@ -2162,7 +2162,7 @@ def normalize_conversation_memory(value):
 
 
 def normalize_conversation_analysis(raw):
-    """Validate and bound Gemini's structured risk result before returning it to the app."""
+    """Validate and bound OpenAI's structured risk result before returning it to the app."""
     parsed = parse_json(raw)
     if not isinstance(parsed, dict):
         return None
@@ -2509,14 +2509,10 @@ def monitor_conversation_api():
         _GEMINI_LOCAL.provider_used = primary_provider if primary_provider in AI_PROVIDER_NAMES else "unconfigured"
         _GEMINI_LOCAL.model_used = provider_model_name(primary_provider)
         required_key = provider_key_name(AI_PROVIDER)
-        fallback = resolve_fallback_provider()
-        fallback_note = (
-            " hoặc " + provider_key_name(fallback) if fallback else ""
-        )
         record_ai_status(
             "monitor", "failure", time.perf_counter(),
             "Phân tích cuộc trò chuyện (chưa cấu hình nhà cung cấp AI).",
-            "Chưa cấu hình " + required_key + fallback_note + " trên máy chủ.",
+            "Chưa cấu hình " + required_key + " trên máy chủ.",
         )
         raise ApiError("Chưa cấu hình OPENAI_API_KEY trên máy chủ.", 503)
 
@@ -2666,7 +2662,7 @@ def monitor_conversation_api():
     if normalized is None:
         reason = gemini_failure_reason() or "Nhà cung cấp AI trả nội dung không đúng cấu trúc phân tích yêu cầu."
         record_ai_status("monitor", "failure", ai_started, request_preview, reason, gemini_failure_code())
-        raise ApiError("Groq và Gemini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
+        raise ApiError("OpenAI GPT-4.1 mini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
     normalized, phobert_decision = apply_phobert_warning_fusion(
         normalized, phobert_result, phobert_messages, status=phobert_status
     )
@@ -2711,11 +2707,11 @@ def chat_api():
     record_ai_status(
         "chat", "success" if ai_answered else "failure", ai_started,
         sanitize_ai_preview(message),
-        None if ai_answered else (gemini_failure_reason() or "Groq và Gemini không trả lời được yêu cầu."),
+        None if ai_answered else (gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả lời được yêu cầu."),
         gemini_failure_code(),
     )
     if not ai_answered:
-        raise ApiError("Groq và Gemini hiện chưa xử lý được yêu cầu. Vui lòng thử lại sau.", 503)
+        raise ApiError("OpenAI GPT-4.1 mini hiện chưa xử lý được yêu cầu. Vui lòng thử lại sau.", 503)
     return jsonify(reply=str(answer)[:4000], mode="assistant", risk=None, ai=True)
 
 
@@ -2735,10 +2731,10 @@ def analyze_text():
     if not ai_ok:
         reason = gemini_failure_reason() or (
             "AI trả nội dung không đúng JSON phân tích." if raw_ai
-            else "Groq và Gemini không trả kết quả phân tích."
+            else "OpenAI GPT-4.1 mini không trả kết quả phân tích."
         )
         record_ai_status("chat", "failure", ai_started, sanitize_ai_preview(text), reason, gemini_failure_code())
-        raise ApiError("Groq và Gemini chưa trả được kết quả phân tích hợp lệ. Vui lòng thử lại sau.", 502)
+        raise ApiError("OpenAI GPT-4.1 mini chưa trả được kết quả phân tích hợp lệ. Vui lòng thử lại sau.", 502)
 
     risk = int(max(0, min(100, ai["risk"])))
     reasons = ai.get("reasons")
@@ -3000,7 +2996,7 @@ def analyze_media():
     ai_ok = isinstance(ai, dict) and isinstance(ai.get("fake_probability"), (int, float))
     preview = f"Kiểm tra ảnh ({mime}, {len(img)} byte). Không lưu tệp ảnh."
     if not ai_ok:
-        reason = gemini_failure_reason() or "Groq và Gemini không trả được kết quả phân tích ảnh hợp lệ."
+        reason = gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả được kết quả phân tích ảnh hợp lệ."
         record_ai_status("chat", "failure", ai_started, preview, reason, gemini_failure_code())
         return jsonify(
             verdict="uncertain", score=0.5,
@@ -3021,7 +3017,7 @@ def analyze_media():
 @app.post("/api/analyze/video")
 @auth
 def analyze_video():
-    """Analyze sampled video-call frames using Groq, then Gemini as the only fallback."""
+    """Analyze sampled video-call frames using OpenAI GPT-4.1 mini only."""
     rate_limit(("video", g.user["id"]), 8)
     d = body()
     frames = d.get("frames")
@@ -3090,12 +3086,12 @@ def analyze_video():
     valid = isinstance(result, dict) and isinstance(result.get("fake_probability"), (int, float))
     preview = f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình."
     if not valid:
-        reason = gemini_failure_reason() or "Groq và Gemini không trả kết quả video hợp lệ."
+        reason = gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả kết quả video hợp lệ."
         record_ai_status("chat", "failure", ai_started, preview, reason, gemini_failure_code())
         return jsonify(
             verdict="uncertain", confidence="LOW", frames_analyzed=0,
             note="AI hiện không phân tích được chuỗi khung hình. Video chưa được xác minh.",
-            detector="Groq/Gemini", model_status="unavailable", ai=False,
+            detector="OpenAI GPT-4.1 mini", model_status="unavailable", ai=False,
         )
     probability = max(0.0, min(1.0, float(result["fake_probability"])))
     verdict = str(result.get("verdict") or "").lower()
@@ -3112,7 +3108,7 @@ def analyze_video():
     return jsonify(
         verdict=verdict, confidence=confidence, frames_analyzed=len(frames),
         fake_probability=round(probability, 4), note=note,
-        detector="Groq/Gemini", model_provider=ai_provider_used(),
+        detector="OpenAI GPT-4.1 mini", model_provider=ai_provider_used(),
         model=ai_model_used(), model_status="ok", ai=True,
     )
 
