@@ -133,14 +133,14 @@ ADMIN_KEY = os.environ.get("ADMIN_KEY", "")               # để trống = tắ
 # Provider selector: changing only AI_PROVIDER switches the primary provider.
 # AI_FALLBACK_PROVIDER=auto pairs Groq <-> Claude.
 AI_PROVIDER = os.environ.get("AI_PROVIDER", "groq").strip().lower()
-AI_FALLBACK_PROVIDER = os.environ.get("AI_FALLBACK_PROVIDER", "auto").strip().lower()
+AI_FALLBACK_PROVIDER = os.environ.get("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
 AI_TIMEOUT_SEC = max(5, min(60, int(os.environ.get("AI_TIMEOUT_SEC", "30"))))
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.1-sol").strip()
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b").strip()
 ANTHROPIC_API_KEY = (
     os.environ.get("ANTHROPIC_API_KEY", "").strip()
     or os.environ.get("CLAUDE_API_KEY", "").strip()
@@ -151,7 +151,7 @@ CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5").strip()
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash").strip()
 GEMINI_FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").strip()
 VIETQR_CLIENT_ID = os.environ.get("VIETQR_CLIENT_ID", "").strip()
 VIETQR_API_KEY = os.environ.get("VIETQR_API_KEY", "").strip()
