@@ -17,7 +17,7 @@ class AiProviderSwitchTests(unittest.TestCase):
 
     def test_groq_is_primary_and_uses_current_production_model_default(self):
         payload = {
-            "model": "openai/gpt-oss-120b",
+            "model": "qwen/qwen3.8-27b",
             "choices": [{"message": {"content": '{"risk":12,"reasons":[],"advice":"OK"}'}}],
         }
         with patch.multiple(
@@ -25,7 +25,7 @@ class AiProviderSwitchTests(unittest.TestCase):
             AI_PROVIDER="groq",
             AI_FALLBACK_PROVIDER="auto",
             GROQ_API_KEY="groq-test-key",
-            GROQ_MODEL="openai/gpt-oss-120b",
+            GROQ_MODEL="qwen/qwen3.8-27b",
             ANTHROPIC_API_KEY="claude-test-key",
             AI_TIMEOUT_SEC=9,
         ), patch.object(server.urllib.request, "urlopen", return_value=as_response(payload)) as call:
@@ -36,10 +36,46 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(req.full_url, "https://api.groq.com/openai/v1/chat/completions")
         self.assertEqual(req.get_header("Authorization"), "Bearer groq-test-key")
         body = json.loads(req.data.decode("utf-8"))
-        self.assertEqual(body["model"], "openai/gpt-oss-120b")
+        self.assertEqual(body["model"], "qwen/qwen3.8-27b")
         self.assertEqual(body["response_format"], {"type": "json_object"})
         self.assertEqual(server.ai_provider_used(), "groq")
-        self.assertEqual(server.ai_model_used(), "openai/gpt-oss-120b")
+        self.assertEqual(server.ai_model_used(), "qwen/qwen3.8-27b")
+
+    def test_groq_qwen_38_accepts_base64_image_input(self):
+        payload = {
+            "model": "qwen/qwen3.8-27b",
+            "choices": [{
+                "message": {
+                    "content": '{"fake_probability":0.12,"note":"Không thấy dấu hiệu rõ."}'
+                }
+            }],
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="groq",
+            AI_FALLBACK_PROVIDER="gemini",
+            GROQ_API_KEY="groq-test-key",
+            GROQ_MODEL="qwen/qwen3.8-27b",
+            GEMINI_API_KEY="gemini-test-key",
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=as_response(payload)
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/jpeg", "data": "aGVsbG8="
+                }},
+                {"type": "text", "text": "Đánh giá ảnh này."},
+            ])
+
+        self.assertIn('"fake_probability":0.12', answer)
+        request_body = json.loads(call.call_args.args[0].data.decode("utf-8"))
+        self.assertEqual(request_body["model"], "qwen/qwen3.8-27b")
+        image_part = request_body["messages"][1]["content"][0]
+        self.assertEqual(image_part["type"], "image_url")
+        self.assertEqual(
+            image_part["image_url"]["url"],
+            "data:image/jpeg;base64,aGVsbG8=",
+        )
 
     def test_groq_failure_falls_back_to_claude(self):
         primary_failure = urllib.error.HTTPError(
@@ -56,7 +92,7 @@ class AiProviderSwitchTests(unittest.TestCase):
             AI_PROVIDER="groq",
             AI_FALLBACK_PROVIDER="auto",
             GROQ_API_KEY="groq-test-key",
-            GROQ_MODEL="openai/gpt-oss-120b",
+            GROQ_MODEL="qwen/qwen3.8-27b",
             ANTHROPIC_API_KEY="claude-test-key",
             CLAUDE_MODEL="claude-sonnet-5",
         ), patch.object(
@@ -122,7 +158,7 @@ class AiProviderSwitchTests(unittest.TestCase):
 
     def test_only_changing_ai_provider_switches_primary_and_auto_backup(self):
         groq_response = {
-            "model": "openai/gpt-oss-120b",
+            "model": "qwen/qwen3.8-27b",
             "choices": [{"message": {"content": "Groq primary"}}],
         }
         with patch.multiple(
@@ -152,9 +188,53 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(call.call_args.args[0].full_url, "https://api.anthropic.com/v1/messages")
 
 
+    def test_groq_403_falls_back_to_explicit_gemini_36_flash(self):
+        primary_failure = urllib.error.HTTPError(
+            "https://api.groq.com/openai/v1/chat/completions",
+            403, "Forbidden", {}, io.BytesIO(b'{"error":{"message":"forbidden"}}')
+        )
+        gemini_payload = {
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": '{"risk_score":14,"summary":"Chưa thấy dấu hiệu rõ."}'
+                    }]
+                }
+            }]
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="groq",
+            AI_FALLBACK_PROVIDER="gemini",
+            GROQ_API_KEY="groq-test-key",
+            GROQ_MODEL="qwen/qwen3.8-27b",
+            GEMINI_API_KEY="gemini-test-key",
+            GEMINI_MODEL="gemini-3.6-flash",
+            GEMINI_FALLBACK_MODEL="gemini-3.8-flash",
+        ), patch.object(
+            server.urllib.request, "urlopen",
+            side_effect=[primary_failure, as_response(gemini_payload)],
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", "Kiểm tra nội dung")
+
+        self.assertIn('"risk_score":14', answer)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(
+            call.call_args_list[0].args[0].full_url,
+            "https://api.groq.com/openai/v1/chat/completions",
+        )
+        gemini_req = call.call_args_list[1].args[0]
+        self.assertEqual(
+            gemini_req.full_url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
+        )
+        self.assertEqual(gemini_req.get_header("X-goog-api-key"), "gemini-test-key")
+        self.assertEqual(server.ai_provider_used(), "gemini")
+        self.assertEqual(server.ai_model_used(), "gemini-3.6-flash")
+
     def test_groq_invalid_structured_output_falls_back_to_claude(self):
         groq_payload = {
-            "model": "openai/gpt-oss-120b",
+            "model": "qwen/qwen3.8-27b",
             "choices": [{"message": {"content": "Tôi nghĩ nội dung này an toàn."}}],
         }
         claude_payload = {
@@ -273,7 +353,7 @@ class AiProviderSwitchTests(unittest.TestCase):
             503, "Unavailable", {}, io.BytesIO(b'{"error":{"message":"temporarily unavailable"}}')
         )
         groq_payload = {
-            "model": "openai/gpt-oss-120b",
+            "model": "qwen/qwen3.8-27b",
             "choices": [{"message": {"content": "Groq dự phòng đã trả lời"}}],
         }
         with patch.multiple(
@@ -282,7 +362,7 @@ class AiProviderSwitchTests(unittest.TestCase):
             AI_FALLBACK_PROVIDER="auto",
             OPENAI_API_KEY="openai-test-key",
             GROQ_API_KEY="groq-test-key",
-            GROQ_MODEL="openai/gpt-oss-120b",
+            GROQ_MODEL="qwen/qwen3.8-27b",
         ), patch.object(
             server.urllib.request, "urlopen",
             side_effect=[failure, as_response(groq_payload)],
