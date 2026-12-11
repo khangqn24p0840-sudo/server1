@@ -651,7 +651,8 @@ async function loadAiStatus() {
      ["AI dự phòng: " + String(d.ai_service.fallback_provider || "không đặt").toUpperCase(), d.ai_service.fallback_configured ? "Đã cấu hình" : "Chưa cấu hình", d.ai_service.fallback_configured, "all"],
      ["Theo dõi chat", d.monitor_chat.requests + " yêu cầu", d.monitor_chat.last_result === "Thành công", "monitor"],
      ["Chatbot", d.normal_chat.requests + " yêu cầu", d.normal_chat.last_result === "Thành công", "chat"],
-     ["Model ML", d.ml_model.available ? "Đã có file" : "Chưa có file", d.ml_model.available, "all"]]
+     ["Model ML", d.ml_model.available ? "Đã có file" : "Chưa có file", d.ml_model.available, "all"],
+     ["PhoBERT V5", d.phobert_ai.available ? "Đang nạp" : d.phobert_ai.configured ? "Đã cấu hình, chưa nạp" : "Chưa cấu hình", !!d.phobert_ai.available, "all"]]
       .forEach(([name,value,ok,feature]) => cards.append(el("button",{type:"button",className:"card stat ai-stat-card",title:"Mở dashboard chi tiết",onclick:()=>openAiDetail(feature)},el("b",{textContent:value}),el("span",{textContent:name}),el("small",{textContent:"Xem chi tiết →"}))));
     const g=$("#ai-gemini"); g.replaceChildren();
     g.append(statusLine("AI chính",String(d.ai_service.primary_provider || d.ai_service.provider).toUpperCase(),!!d.ai_service.primary_configured));
@@ -671,17 +672,19 @@ async function loadAiStatus() {
     sys.append(statusLine("TFLite",d.ml_model.available ? "Có sẵn" : "Thiếu file",d.ml_model.available));
     sys.append(statusLine("Dung lượng model",d.ml_model.available ? (Math.round(d.ml_model.bytes/1024)+" KB") : "—",d.ml_model.available));
     sys.append(statusLine("Phiên bản model",d.ml_model.version || "Chưa đặt",d.ml_model.available));
+    sys.append(statusLine("PhoBERT NEW_1307 V5", d.phobert_ai.available ? "Đã nạp và sẵn sàng" : d.phobert_ai.configured ? "Chưa nạp hoặc mất kết nối" : "Chưa cấu hình", !!d.phobert_ai.available));
+    sys.append(statusLine("Model PhoBERT", d.phobert_ai.model || "—", !!d.phobert_ai.available));
     const summary = $("#dash-ai-summary");
     if (summary) summary.textContent = d.ai_service.configured ? (d.ai_service.provider.toUpperCase() + " đã được cấu hình. Tình trạng phân tích thực tế được thống kê riêng bên dưới.") : "Chưa cấu hình API key cho Groq hoặc Gemini; AI chưa thể phân tích và không có bộ quy tắc thay thế.";
     const pills = $("#dash-ai-pills");
     if (pills) {
       pills.replaceChildren();
-      [["SERVER",d.server.ok],["AI",d.ai_service.configured],["MONITOR",d.monitor_chat.last_result === "Thành công"]]
+      [["SERVER",d.server.ok],["AI",d.ai_service.configured],["MONITOR",d.monitor_chat.last_result === "Thành công"],["PHOBERT",!!d.phobert_ai.available]]
         .forEach(([label,ok]) => pills.append(el("span",{className:"service-pill "+(ok?"good":"warn"),textContent:label+" "+(ok?"ONLINE":"CHECK")})));
     }
     const network = $("#dash-system");
     if (network) {
-      const nodes = [["Server API",d.server.ok,fmt(d.server.time)],["AI: " + String(d.ai_service.provider || "unconfigured").toUpperCase(),d.ai_service.configured,d.ai_service.last_call_at?fmt(d.ai_service.last_call_at):"Chưa có lượt gọi"],["ML TFLite",d.ml_model.available,d.ml_model.version || "Chưa phát hành"]];
+      const nodes = [["Server API",d.server.ok,fmt(d.server.time)],["AI: " + String(d.ai_service.provider || "unconfigured").toUpperCase(),d.ai_service.configured,d.ai_service.last_call_at?fmt(d.ai_service.last_call_at):"Chưa có lượt gọi"],["PhoBERT V5",!!d.phobert_ai.available,d.phobert_ai.model || "Chưa cấu hình"],["ML TFLite",d.ml_model.available,d.ml_model.version || "Chưa phát hành"]];
       network.replaceChildren();
       nodes.forEach(([label,ok,detail],i) => {
         if(i) network.append(el("div",{className:"network-link"}));

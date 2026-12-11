@@ -66,7 +66,7 @@ Server chỉ sử dụng hai nhà cung cấp mô hình ngôn ngữ theo thứ t�
 1. **Groq là AI chính**. Model mặc định: `qwen/qwen3.8-27b`.
 2. **Gemini là AI dự phòng duy nhất**. Server chỉ gọi Gemini khi Groq lỗi, hết hạn mức, timeout hoặc không trả đúng định dạng mà endpoint yêu cầu. Model mặc định: `gemini-3.6-flash`; model dự phòng nội bộ của Gemini là `gemini-3.8-flash`.
 
-Không còn lựa chọn chuyển qua nhà cung cấp LLM khác. Server không dùng bộ phân loại PhoBERT hoặc bộ quy tắc từ khóa để thay thế kết quả AI. Khi cả Groq và Gemini không trả kết quả hợp lệ, API báo chưa phân tích được; không tự gán kết quả an toàn.
+Không còn lựa chọn chuyển qua nhà cung cấp LLM khác. PhoBERT NEW_1307 V5 (nếu được cấu hình) chỉ cung cấp tín hiệu ngữ cảnh phụ cho tính năng Theo dõi chat; PhoBERT không thay thế kết quả cuối của LLM. Khi cả Groq và Gemini không trả kết quả hợp lệ, API báo chưa phân tích được; không tự gán kết quả an toàn.
 
 Trong file `.env`:
 
@@ -90,6 +90,37 @@ Không đưa API key vào APK hoặc GitHub. Đăng ký ChatGPT/Gemini trên ứ
 2. Nếu Groq lỗi hoặc trả kết quả không đúng schema, thử Gemini.
 3. Nếu Gemini cũng lỗi, lưu lý do lỗi đã lọc thông tin bí mật và trả trạng thái chưa phân tích được.
 4. Không có bộ quy tắc cục bộ nào được dùng để giả lập kết quả AI khi hai dịch vụ đều lỗi.
+
+## PhoBERT NEW_1307 V5 FP32 — tín hiệu phụ cho Theo dõi chat
+
+Server Flask chính giữ nhẹ và **không nạp PyTorch/Transformers**. PhoBERT chạy như một dịch vụ inference riêng trên Colab hoặc VPS đủ RAM. Chỉ endpoint `POST /api/monitor/conversation` gọi PhoBERT, sau khi tài khoản đã bật đồng ý theo dõi chat.
+
+Trong file `.env` của server Flask:
+
+```env
+PHOBERT_URL=https://DIA_CHI_HTTPS_CUA_DICH_VU_PHOBERT
+PHOBERT_API_KEY=CHUOI_BI_MAT_NGAU_NHIEN_TREN_32_KY_TU
+PHOBERT_TIMEOUT_SEC=20
+```
+
+- Server gửi cùng nhóm tối đa 12 tin nhắn đã được người dùng đồng ý phân tích tới `POST /predict`, dùng Bearer token.
+- PhoBERT dự đoán nhãn hội thoại, ý định, hành động và các cờ ngữ cảnh. Những kết quả này chỉ được thêm vào prompt như **tín hiệu phụ**; Groq/Gemini vẫn là thành phần phân tích cuối cùng.
+- Nếu PhoBERT mất kết nối, trả sai schema hoặc timeout, server tiếp tục gọi LLM và trả `phobert_status="unavailable"`; không coi lỗi mô hình là kết quả an toàn.
+- `GET /health` và `GET /admin/ai-status` chỉ báo `phobert_ai.available=true` khi endpoint inference xác nhận đã nạp đúng `NEW_1307_V5_FP32`. Có URL và API key chưa có nghĩa là mô hình đã chạy.
+
+### Chạy dịch vụ PhoBERT riêng
+
+1. Đặt checkpoint FP32 `PhoBERT_Merged_1307_V5_MessageLocal_Run1` vào thư mục riêng, mặc định `data/phobert_new1307_v5/`. Thư mục cần có `best_model.pt`, `model_config.json`, `config.json`, `vocab.txt` và `bpe.codes`.
+2. Dùng đúng checkpoint NEW_1307 V5 contextual đã xác minh. Dịch vụ kiểm tra SHA-256 checkpoint và cấu hình epoch/kiến trúc trước khi nạp; không dùng NEW_1259, bản INT8 hoặc `scam_text.tflite` thay thế.
+3. Chuẩn bị Java và thư mục VnCoreNLP word-segmentation tại `data/VnCoreNLP/`.
+4. Cài PyTorch phù hợp môi trường trước, sau đó cài các gói:
+   `pip install -r requirements-phobert.txt`.
+5. Đặt các biến môi trường riêng của tiến trình PhoBERT: `PHOBERT_MODEL_DIR`, `PHOBERT_VNCORENLP_DIR`, `PHOBERT_API_KEY` (ít nhất 32 ký tự), `PHOBERT_HOST` và `PHOBERT_PORT`. Chạy `python phobert_inference_service.py` trên cổng mặc định 8765; công khai qua HTTPS reverse proxy/tunnel.
+6. Dùng cùng `PHOBERT_API_KEY` và URL HTTPS ở file `.env` của server Flask, rồi khởi động lại server.
+
+**Tài nguyên và quyền riêng tư:** checkpoint FP32 khoảng 580 MB, ngoài ra còn RAM cho PyTorch, tokenizer và VnCoreNLP. Không nên chạy chung tiến trình này trên máy Windows 8 GB đang thiếu RAM; ưu tiên Colab/VPS riêng. Khi bật kết nối, transcript đã được người dùng đồng ý phân tích được gửi thêm tới dịch vụ PhoBERT từ xa. Dịch vụ mẫu chỉ xử lý trong bộ nhớ, không lưu transcript; chỉ dùng HTTPS, giữ khóa Bearer bí mật và tắt `PHOBERT_URL` khi không dùng.
+
+---
 
 ### Quét URL trong chat qua VirusTotal
 
@@ -179,7 +210,7 @@ kích thước tin nhắn; không lưu transcript. Ảnh không được lưu. Q
 
 
 Mở `/admin` từ chính máy chạy server và đăng nhập bằng `ADMIN_KEY`.
-Mục **AI & Hệ thống** hiển thị Groq là AI chính, Gemini là dự phòng, model, thời điểm gọi gần nhất,
+Mục **AI & Hệ thống** hiển thị Groq là AI chính, Gemini là dự phòng, trạng thái nạp PhoBERT NEW_1307 V5, model, thời điểm gọi gần nhất,
 lượt thành công/thất bại riêng cho **Theo dõi chat** và **Chatbot thông thường**,
 thời điểm server khởi động và tình trạng file TFLite. Thời gian hiển thị theo múi giờ Việt Nam.
 Số liệu lời gọi AI chỉ được giữ trong bộ nhớ của tiến trình server và đặt lại khi khởi động lại;

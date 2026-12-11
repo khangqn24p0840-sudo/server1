@@ -154,5 +154,183 @@ class VirusTotalUrlScanTests(unittest.TestCase):
         self.assertIn("VirusTotal", response.get_json()["error"])
 
 
+
+class PhoBERTConnectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        server.app.config.update(TESTING=True)
+        cls.client = server.app.test_client()
+
+    def setUp(self):
+        server._hits.clear()
+        server.set_gemini_failure(None, None)
+
+    def register_with_monitor_consent(self):
+        email = f"phobert-{uuid.uuid4().hex[:10]}@example.test"
+        response = self.client.post(
+            "/api/register",
+            json={"email": email, "password": "test-password-123", "username": "PhoBERT test"},
+        )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        headers = {"Authorization": "Bearer " + response.get_json()["token"]}
+        consent = self.client.post(
+            "/api/monitor/consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(consent.status_code, 200, consent.get_json())
+        return headers
+
+    @staticmethod
+    def result_payload():
+        return {
+            "model": "NEW_1307_V5_FP32",
+            "conversation": {
+                "label": {"value": "NORMAL_CONVERSATION", "confidence": 0.91},
+                "risk": {"value": "BENIGN", "confidence": 0.88},
+            },
+            "messages": [{
+                "index": 1,
+                "intent": "NEUTRAL",
+                "intent_confidence": 0.9,
+                "target_action": "NONE",
+                "target_action_confidence": 0.95,
+                "flags": {
+                    "contains_quote": 0.0,
+                    "trust_building": 0.05,
+                    "secrecy": 0.0,
+                    "pressure": 0.0,
+                    "blocks_verification": 0.0,
+                },
+            }],
+        }
+
+    def test_call_phobert_posts_consent_scoped_messages_with_bearer_key(self):
+        messages = [{
+            "sender_role": "OTHER",
+            "message_timestamp": 1794900000000,
+            "text": "Xin chào",
+        }]
+        with patch.multiple(
+            server,
+            PHOBERT_URL="https://phobert.example",
+            PHOBERT_API_KEY="p" * 40,
+            PHOBERT_TIMEOUT_SEC=7,
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=response_bytes(self.result_payload())
+        ) as call:
+            result = server.call_phobert_assist(messages)
+
+        self.assertEqual(result["model"], "NEW_1307_V5_FP32")
+        self.assertEqual(result["conversation"]["risk"], "BENIGN")
+        req = call.call_args.args[0]
+        self.assertEqual(req.full_url, "https://phobert.example/predict")
+        self.assertEqual(req.get_header("Authorization"), "Bearer " + "p" * 40)
+        sent = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(sent["messages"][0]["text"], "Xin chào")
+        self.assertEqual(sent["messages"][0]["sender_role"], "OTHER")
+
+    def test_monitor_route_uses_phobert_only_as_auxiliary_llm_context(self):
+        headers = self.register_with_monitor_consent()
+        phobert = {
+            "model": "NEW_1307_V5_FP32",
+            "conversation": {
+                "label": "SINGLE_DIRECT_REQUEST",
+                "label_confidence": 0.9,
+                "risk": "SCAM_LIKELY",
+                "risk_confidence": 0.86,
+            },
+            "messages": [{
+                "index": 1,
+                "intent": "DIRECT_REQUEST",
+                "target_action": "OTP",
+                "flags": {"pressure": 0.9, "blocks_verification": 0.8},
+            }],
+        }
+        llm_result = json.dumps({
+            "risk_score": 61,
+            "intent": "ACTIVE_REQUEST",
+            "temporal_context": "PRESENT",
+            "actor": "OTHER",
+            "target": "USER",
+            "requested_action": "OTP",
+            "summary": "Có yêu cầu cung cấp thông tin nhạy cảm.",
+            "evidence": ["Tin nhắn 1 yêu cầu OTP."],
+            "recommended_action": "Không cung cấp OTP.",
+            "confidence": "MEDIUM",
+            "conversation_memory": {},
+        }, ensure_ascii=False)
+
+        with patch.object(server, "PHOBERT_URL", "https://phobert.example"), patch.object(
+            server, "provider_is_configured", return_value=True
+        ), patch.object(
+            server, "call_phobert_assist", return_value=phobert
+        ), patch.object(server, "ai_generate", return_value=llm_result) as llm_call:
+            response = self.client.post(
+                "/api/monitor/conversation",
+                json={"messages": [{
+                    "sender": "Đối phương", "sender_role": "OTHER",
+                    "sender_confidence": 0.9, "source": "accessibility",
+                    "text": "Gửi mã OTP để xác minh", "timestamp": 1794900000000,
+                    "observed_at": 1794900000000,
+                }]},
+                headers=headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(response.get_json()["phobert_status"], "available")
+        self.assertIn("<phobert_auxiliary_signals>", llm_call.call_args.args[1])
+        self.assertIn("NEW_1307_V5_FP32", llm_call.call_args.args[1])
+        self.assertEqual(response.get_json()["risk_score"], 61)
+        self.assertTrue(response.get_json()["ai"])
+
+    def test_phobert_failure_does_not_short_circuit_llm_analysis(self):
+        headers = self.register_with_monitor_consent()
+        llm_result = json.dumps({
+            "risk_score": 10,
+            "intent": "INFORMATIONAL",
+            "temporal_context": "PRESENT",
+            "actor": "USER",
+            "target": "NONE",
+            "requested_action": "NONE",
+            "summary": "Không thấy yêu cầu nhạy cảm rõ ràng.",
+            "evidence": [],
+            "recommended_action": "Tiếp tục xác minh qua kênh đáng tin cậy.",
+            "confidence": "LOW",
+            "conversation_memory": {},
+        }, ensure_ascii=False)
+
+        with patch.object(server, "PHOBERT_URL", "https://phobert.example"), patch.object(
+            server, "provider_is_configured", return_value=True
+        ), patch.object(
+            server, "call_phobert_assist", side_effect=TimeoutError("test timeout")
+        ), patch.object(server, "ai_generate", return_value=llm_result) as llm_call:
+            response = self.client.post(
+                "/api/monitor/conversation",
+                json={"messages": [{
+                    "sender": "Bạn", "sender_role": "SELF", "sender_confidence": 0.95,
+                    "source": "accessibility", "text": "Mình đang tìm hiểu thông tin.",
+                    "timestamp": None, "observed_at": 1794900000000,
+                }]},
+                headers=headers,
+            )
+
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(response.get_json()["phobert_status"], "unavailable")
+        self.assertTrue(response.get_json()["ai"])
+        llm_call.assert_called_once()
+
+    def test_health_requires_loaded_expected_model(self):
+        health_payload = {
+            "ok": True, "loaded": True, "model": "NEW_1307_V5_FP32"
+        }
+        with patch.multiple(
+            server, PHOBERT_URL="https://phobert.example", PHOBERT_API_KEY="p" * 40
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=response_bytes(health_payload)
+        ):
+            response = self.client.get("/health")
+        self.assertTrue(response.get_json()["phobert_ai"]["available"])
+        self.assertTrue(response.get_json()["phobert_ai"]["loaded"])
+
+
 if __name__ == "__main__":
     unittest.main()

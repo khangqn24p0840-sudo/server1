@@ -24,7 +24,8 @@ class GroqGeminiOnlyTests(unittest.TestCase):
         self.assertFalse(hasattr(server, "openai_generate"))
         self.assertFalse(hasattr(server, "claude_generate"))
         self.assertFalse(hasattr(server, "openrouter_generate"))
-        self.assertFalse(hasattr(server, "call_phobert_assist"))
+        self.assertTrue(callable(server.call_phobert_assist))
+        self.assertEqual(server.PHOBERT_MODEL_NAME, "NEW_1307_V5_FP32")
         self.assertFalse(hasattr(server, "heuristic_text"))
 
     def test_groq_uses_qwen_text_json_request(self):
