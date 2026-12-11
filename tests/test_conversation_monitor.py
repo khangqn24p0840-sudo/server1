@@ -594,6 +594,8 @@ class AdminAiStatusTests(unittest.TestCase):
     def test_ai_status_includes_server_clock_and_monitor_usage(self):
         server.app.config.update(TESTING=True)
         client = server.app.test_client()
+        server._GEMINI_LOCAL.provider_used = "gemini"
+        server._GEMINI_LOCAL.model_used = "gemini-test"
         server.record_ai_status("monitor", "success", server.time.perf_counter() - 0.01)
         with patch.multiple(server, ADMIN_KEY="test-admin-key", AI_PROVIDER="gemini",
                             GEMINI_API_KEY="not-a-real-key", GEMINI_MODEL="gemini-test"):
