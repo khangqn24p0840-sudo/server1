@@ -177,6 +177,130 @@ class AiProviderSwitchTests(unittest.TestCase):
         self.assertEqual(server.ai_provider_used(), "claude")
         self.assertEqual(server._GEMINI_LOCAL.failover_from, "groq")
 
+
+    def test_openai_responses_api_uses_instructions_structured_json_and_output_items(self):
+        payload = {
+            "id": "resp_test",
+            "model": "gpt-6.1-sol",
+            "output": [{
+                "type": "message",
+                "content": [{
+                    "type": "output_text",
+                    "text": '{"risk":9,"reasons":[],"advice":"Chưa thấy dấu hiệu rõ."}',
+                }],
+            }],
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="openai",
+            AI_FALLBACK_PROVIDER="auto",
+            OPENAI_API_KEY="openai-test-key",
+            OPENAI_MODEL="gpt-6.1-sol",
+            GROQ_API_KEY="groq-test-key",
+            AI_TIMEOUT_SEC=11,
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=as_response(payload)
+        ) as call:
+            answer = server.ai_generate("Chỉ trả về JSON hợp lệ.", "Kiểm tra tin nhắn")
+        self.assertIn('"risk":9', answer)
+        self.assertEqual(call.call_count, 1)
+        req = call.call_args.args[0]
+        self.assertEqual(req.full_url, "https://api.openai.com/v1/responses")
+        self.assertEqual(req.get_header("Authorization"), "Bearer openai-test-key")
+        body = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(body["model"], "gpt-6.1-sol")
+        self.assertEqual(body["instructions"], "Chỉ trả về JSON hợp lệ.")
+        self.assertEqual(body["input"][0]["content"][0], {
+            "type": "input_text", "text": "Kiểm tra tin nhắn"
+        })
+        self.assertEqual(body["text"]["format"]["type"], "json_object")
+        self.assertFalse(body["store"])
+        self.assertEqual(server.ai_provider_used(), "openai")
+        self.assertEqual(server.ai_model_used(), "gpt-6.1-sol")
+
+    def test_chatgpt_alias_selects_openai_and_auto_fallback_is_groq(self):
+        payload = {
+            "model": "gpt-6.1-sol",
+            "output_text": "Phản hồi từ OpenAI",
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="chatgpt",
+            AI_FALLBACK_PROVIDER="auto",
+            OPENAI_API_KEY="openai-test-key",
+            OPENAI_MODEL="gpt-6.1-sol",
+            GROQ_API_KEY="groq-test-key",
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=as_response(payload)
+        ) as call:
+            self.assertEqual(server.configured_ai_provider(), "openai")
+            self.assertEqual(server.resolve_fallback_provider(), "groq")
+            self.assertTrue(server.provider_is_configured())
+            answer = server.ai_generate("SYSTEM", "Xin chào")
+        self.assertEqual(answer, "Phản hồi từ OpenAI")
+        self.assertEqual(call.call_args.args[0].full_url, "https://api.openai.com/v1/responses")
+        self.assertEqual(server.ai_provider_used(), "openai")
+
+    def test_openai_converts_base64_image_to_responses_input_image(self):
+        payload = {
+            "model": "gpt-6.1-sol",
+            "output_text": "Ảnh có một hóa đơn",
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="openai",
+            AI_FALLBACK_PROVIDER="auto",
+            OPENAI_API_KEY="openai-test-key",
+            GROQ_API_KEY="groq-test-key",
+        ), patch.object(
+            server.urllib.request, "urlopen", return_value=as_response(payload)
+        ) as call:
+            answer = server.ai_generate("SYSTEM", [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/png", "data": "aGVsbG8="
+                }},
+                {"type": "text", "text": "Đánh giá ảnh"},
+            ])
+        self.assertEqual(answer, "Ảnh có một hóa đơn")
+        body = json.loads(call.call_args.args[0].data.decode("utf-8"))
+        image_input = body["input"][0]["content"][0]
+        self.assertEqual(image_input["type"], "input_image")
+        self.assertEqual(image_input["image_url"], "data:image/png;base64,aGVsbG8=")
+
+    def test_openai_api_failure_falls_back_to_groq(self):
+        failure = urllib.error.HTTPError(
+            "https://api.openai.com/v1/responses",
+            503, "Unavailable", {}, io.BytesIO(b'{"error":{"message":"temporarily unavailable"}}')
+        )
+        groq_payload = {
+            "model": "openai/gpt-oss-120b",
+            "choices": [{"message": {"content": "Groq dự phòng đã trả lời"}}],
+        }
+        with patch.multiple(
+            server,
+            AI_PROVIDER="openai",
+            AI_FALLBACK_PROVIDER="auto",
+            OPENAI_API_KEY="openai-test-key",
+            GROQ_API_KEY="groq-test-key",
+            GROQ_MODEL="openai/gpt-oss-120b",
+        ), patch.object(
+            server.urllib.request, "urlopen",
+            side_effect=[failure, as_response(groq_payload)],
+        ) as call:
+            answer = server.ai_generate("SYSTEM", "Thử failover")
+        self.assertEqual(answer, "Groq dự phòng đã trả lời")
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(
+            call.call_args_list[0].args[0].full_url,
+            "https://api.openai.com/v1/responses",
+        )
+        self.assertEqual(
+            call.call_args_list[1].args[0].full_url,
+            "https://api.groq.com/openai/v1/chat/completions",
+        )
+        self.assertEqual(server.ai_provider_used(), "groq")
+        self.assertEqual(server._GEMINI_LOCAL.failover_from, "openai")
+
     def test_missing_groq_key_uses_configured_claude_backup(self):
         claude_response = {
             "model": "claude-sonnet-5",
