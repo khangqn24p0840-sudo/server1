@@ -93,12 +93,11 @@ class AiProviderSwitchTests(unittest.TestCase):
             GROQ_API_KEY="groq-test-key",
         ), patch.object(server.urllib.request, "urlopen", return_value=as_response(payload)) as call:
             answer = server.ai_generate("SYSTEM", "test")
+            self.assertEqual(server.resolve_fallback_provider(), "groq")
         self.assertEqual(answer, "Claude trả lời")
         self.assertEqual(call.call_count, 1)
         self.assertEqual(call.call_args.args[0].full_url, "https://api.anthropic.com/v1/messages")
         self.assertEqual(server.ai_provider_used(), "claude")
-        self.assertEqual(server.resolve_fallback_provider(), "groq")
-
     def test_claude_converts_base64_image_to_native_image_block(self):
         payload = {
             "model": "claude-sonnet-5-5",
@@ -134,8 +133,8 @@ class AiProviderSwitchTests(unittest.TestCase):
             ANTHROPIC_API_KEY="claude-test-key",
         ), patch.object(server.urllib.request, "urlopen", return_value=as_response(groq_response)) as call:
             server.ai_generate("SYSTEM", "test")
+            self.assertEqual(server.resolve_fallback_provider(), "claude")
         self.assertEqual(call.call_args.args[0].full_url, "https://api.groq.com/openai/v1/chat/completions")
-        self.assertEqual(server.resolve_fallback_provider(), "claude")
 
         claude_response = {
             "model": "claude-sonnet-5-5",
@@ -149,8 +148,8 @@ class AiProviderSwitchTests(unittest.TestCase):
             ANTHROPIC_API_KEY="claude-test-key",
         ), patch.object(server.urllib.request, "urlopen", return_value=as_response(claude_response)) as call:
             server.ai_generate("SYSTEM", "test")
+            self.assertEqual(server.resolve_fallback_provider(), "groq")
         self.assertEqual(call.call_args.args[0].full_url, "https://api.anthropic.com/v1/messages")
-        self.assertEqual(server.resolve_fallback_provider(), "groq")
 
     def test_missing_groq_key_uses_configured_claude_backup(self):
         claude_response = {
