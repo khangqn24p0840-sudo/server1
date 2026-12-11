@@ -75,7 +75,7 @@ GROQ_API_KEY=...
 GROQ_MODEL=openai/gpt-oss-120b
 
 ANTHROPIC_API_KEY=...
-CLAUDE_MODEL=claude-sonnet-5-5
+CLAUDE_MODEL=claude-sonnet-5
 ```
 
 **Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=claude`.
@@ -94,7 +94,7 @@ Các provider cũ `openrouter` và `gemini` vẫn được giữ để tương t
 `AI_PROVIDER=openrouter` hoặc `AI_PROVIDER=gemini`; khi cần, đặt rõ `AI_FALLBACK_PROVIDER`.
 
 **Lưu ý model và chi phí:** Groq API và Claude API cần API key riêng, hạn mức/giá phụ thuộc tài khoản và model.
-Mặc định Groq dùng model production `openai/gpt-oss-120b`; Claude dùng `claude-sonnet-5-5`.
+Mặc định Groq dùng model production `openai/gpt-oss-120b`; Claude dùng `claude-sonnet-5`.
 Không giả định hai dịch vụ miễn phí hoặc có hạn mức không giới hạn. Model có thể được nhà cung cấp thay đổi;
 kiểm tra danh sách model hiện hành trước khi đổi model trong `.env`.
 
