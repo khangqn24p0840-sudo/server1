@@ -7,7 +7,7 @@ danh sách số lừa đảo cộng đồng, thống kê ẩn danh (chỉ khi ng
 
     # Windows PowerShell
     Copy-Item .env.example .env
-    # Mở .env, điền GROQ_API_KEY, ANTHROPIC_API_KEY và ADMIN_KEY
+    # Mở .env, điền GROQ_API_KEY, GEMINI_API_KEY và ADMIN_KEY
     python -m venv .venv
     .\.venv\Scripts\python.exe -m pip install -r requirements.txt
     .\.venv\Scripts\python.exe server.py
@@ -27,7 +27,7 @@ Lệnh sẽ in ra một địa chỉ dạng `https://xxxx.trycloudflare.com`. D�
 
 **B. Chạy lâu dài trên VPS** (có tên miền trỏ về VPS):
 
-    cp .env.example .env        # cấu hình GROQ_API_KEY, ANTHROPIC_API_KEY và ADMIN_KEY
+    cp .env.example .env        # cấu hình GROQ_API_KEY, GEMINI_API_KEY và ADMIN_KEY
     # nếu cần: thêm VIRUSTOTAL_API_KEY, PHOBERT_URL và PHOBERT_API_KEY
     # sửa tên miền trong Caddyfile
     docker compose up -d --build
@@ -61,7 +61,7 @@ Chỉ dùng HTTPS khi kết nối từ điện thoại. Nếu chỉ chạy `pyth
 
 ## 4. Cấu hình AI chính và AI dự phòng
 
-Mặc định server dùng **Groq làm AI chính** và **Claude (Anthropic) làm AI dự phòng**.
+Mặc định server dùng **Groq làm AI chính** và **Gemini 3.6 Flash làm AI dự phòng**.
 Có thể chuyển AI chính sang **OpenAI API** bằng `AI_PROVIDER=openai` hoặc bí danh
 `AI_PROVIDER=chatgpt`. Các nhà cung cấp đều được gọi từ server; không nhúng API key vào APK.
 
@@ -69,12 +69,17 @@ Trong file `.env`:
 
 ```env
 AI_PROVIDER=groq
-AI_FALLBACK_PROVIDER=auto
+AI_FALLBACK_PROVIDER=gemini
 AI_TIMEOUT_SEC=30
 
 GROQ_API_KEY=...
-GROQ_MODEL=openai/gpt-oss-120b
+GROQ_MODEL=qwen/qwen3.8-27b
 
+GEMINI_API_KEY=...
+GEMINI_MODEL=gemini-3.6-flash
+GEMINI_FALLBACK_MODEL=gemini-3.8-flash
+
+# Tùy chọn nếu muốn dùng Claude làm provider chính/dự phòng khác
 ANTHROPIC_API_KEY=...
 CLAUDE_MODEL=claude-sonnet-5
 
@@ -84,8 +89,8 @@ OPENAI_MODEL=gpt-6.1-sol
 
 **Chuyển nhà cung cấp bằng một dòng:** đổi `AI_PROVIDER=groq` thành `AI_PROVIDER=chatgpt`
 hoặc `AI_PROVIDER=openai`. Hai giá trị này dùng cùng `OPENAI_API_KEY` và gọi OpenAI Responses API.
-Khi `AI_FALLBACK_PROVIDER=auto`, OpenAI/ChatGPT dùng Groq dự phòng; Groq dùng Claude dự phòng;
-Claude dùng Groq dự phòng. Chỉ cần khởi động lại server để nạp cấu hình mới.
+Với cấu hình mặc định `AI_FALLBACK_PROVIDER=gemini`, khi Groq lỗi, server thử Gemini 3.6 Flash một lần. Có thể đặt rõ `AI_FALLBACK_PROVIDER=claude` nếu đã cấu hình `ANTHROPIC_API_KEY`.
+Khi đặt `AI_FALLBACK_PROVIDER=auto`, cặp tự động cũ vẫn được giữ: OpenAI/ChatGPT dùng Groq; Groq dùng Claude; Claude dùng Groq. Chỉ cần khởi động lại server để nạp cấu hình mới.
 
 ### Cách hoạt động của failover
 
@@ -94,8 +99,10 @@ Claude dùng Groq dự phòng. Chỉ cần khởi động lại server để n�
 3. Nếu dự phòng trả lời, ứng dụng vẫn nhận đúng schema cũ; dashboard ghi nhận model/provider thực tế đã trả lời.
 4. Nếu dự phòng cũng lỗi hoặc trả JSON sai định dạng cho tác vụ phân tích, server báo lỗi của cả hai; không tự coi hội thoại là an toàn.
 
-Các provider cũ `openrouter` và `gemini` vẫn được giữ để tương thích. Có thể chọn chúng bằng
+Các provider `openrouter` và `gemini` vẫn được hỗ trợ làm provider chính hoặc dự phòng. Có thể chọn chúng bằng
 `AI_PROVIDER=openrouter` hoặc `AI_PROVIDER=gemini`; khi cần, đặt rõ `AI_FALLBACK_PROVIDER`.
+
+**Lưu ý quyền truy cập Gemini 3.6 Flash:** Google thông báo project mới hoặc không hoạt động bị chặn model này từ 19/11/2026; project đang hoạt động vẫn được dùng đến 28/01/2027. Nếu project không có quyền, hãy đổi `GEMINI_MODEL` sang model Gemini được API key của bạn hỗ trợ.
 
 ### OpenAI / ChatGPT
 
