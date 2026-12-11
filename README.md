@@ -66,7 +66,7 @@ Server chỉ sử dụng hai nhà cung cấp mô hình ngôn ngữ theo thứ t�
 1. **Groq là AI chính**. Model mặc định: `qwen/qwen3.8-27b`.
 2. **Gemini là AI dự phòng duy nhất**. Server chỉ gọi Gemini khi Groq lỗi, hết hạn mức, timeout hoặc không trả đúng định dạng mà endpoint yêu cầu. Model mặc định: `gemini-3.6-flash`; model dự phòng nội bộ của Gemini là `gemini-3.8-flash`.
 
-Không còn lựa chọn chuyển qua nhà cung cấp LLM khác. PhoBERT NEW_1307 V5 (nếu được cấu hình) chỉ cung cấp tín hiệu ngữ cảnh phụ cho tính năng Theo dõi chat; PhoBERT không thay thế kết quả cuối của LLM. Khi cả Groq và Gemini không trả kết quả hợp lệ, API báo chưa phân tích được; không tự gán kết quả an toàn.
+Không còn lựa chọn chuyển qua nhà cung cấp LLM khác. PhoBERT NEW_1307 V5 (nếu được cấu hình) cùng Groq/Gemini tham gia đối chiếu rủi ro trong tính năng Theo dõi chat. PhoBERT không thể tự tạo cảnh báo đỏ; trong trường hợp hai mô hình cùng xác nhận một yêu cầu nhạy cảm hiện tại từ đối phương tới người dùng, kèm ít nhất hai dấu hiệu áp lực/giữ bí mật/ngăn xác minh, PhoBERT có thể nâng kết quả thấp lên mức cảnh báo cần chú ý (45/100). Cảnh báo rủi ro cao vẫn cần điểm cao từ LLM. Khi cả Groq và Gemini không trả kết quả hợp lệ, API báo chưa phân tích được; không tự gán kết quả an toàn.
 
 Trong file `.env`:
 
@@ -104,7 +104,7 @@ PHOBERT_TIMEOUT_SEC=20
 ```
 
 - Server gửi cùng nhóm tối đa 12 tin nhắn đã được người dùng đồng ý phân tích tới `POST /predict`, dùng Bearer token.
-- PhoBERT dự đoán nhãn hội thoại, ý định, hành động và các cờ ngữ cảnh. Những kết quả này chỉ được thêm vào prompt như **tín hiệu phụ**; Groq/Gemini vẫn là thành phần phân tích cuối cùng.
+- PhoBERT dự đoán nhãn hội thoại, ý định, hành động và các cờ ngữ cảnh; Groq/Gemini phân tích diễn biến, thời điểm, vai trò người nói và hành động được yêu cầu. Server hợp nhất hai kết quả: chỉ nâng lên cảnh báo cần chú ý (45/100) khi PhoBERT có độ tin cậy cao, xác định yêu cầu hiện tại từ đối phương với người dùng, LLM cũng xác nhận ngữ cảnh đó, hành động nhạy cảm khớp và có ít nhất hai cờ áp lực/giữ bí mật/ngăn xác minh đạt ngưỡng. Liên kết chia sẻ thông thường, lời kể quá khứ, câu trích dẫn hoặc một nhãn PhoBERT đơn lẻ không đủ để nâng cảnh báo.
 - Nếu PhoBERT mất kết nối, trả sai schema hoặc timeout, server tiếp tục gọi LLM và trả `phobert_status="unavailable"`; không coi lỗi mô hình là kết quả an toàn.
 - `GET /health` và `GET /admin/ai-status` chỉ báo `phobert_ai.available=true` khi endpoint inference xác nhận đã nạp đúng `NEW_1307_V5_FP32`. Có URL và API key chưa có nghĩa là mô hình đã chạy.
 
