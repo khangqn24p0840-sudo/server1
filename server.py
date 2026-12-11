@@ -2382,7 +2382,7 @@ def monitor_conversation_api():
             "Phân tích cuộc trò chuyện (chưa cấu hình nhà cung cấp AI).",
             "Chưa cấu hình " + required_key + fallback_note + " trên máy chủ.",
         )
-        raise ApiError("Chưa cấu hình nhà cung cấp AI trên máy chủ.", 503)
+        raise ApiError("Chưa cấu hình GROQ_API_KEY và/hoặc GEMINI_API_KEY trên máy chủ.", 503)
 
     request_data = body()
     incoming = request_data.get("messages")
