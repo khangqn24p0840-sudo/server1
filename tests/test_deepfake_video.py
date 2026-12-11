@@ -27,8 +27,8 @@ class VideoFrameAiApiTests(unittest.TestCase):
     def setUp(self):
         server._hits.clear()
         server.set_gemini_failure(None, None)
-        server._GEMINI_LOCAL.provider_used = "groq"
-        server._GEMINI_LOCAL.model_used = "qwen/qwen3.8-27b"
+        server._GEMINI_LOCAL.provider_used = "openai"
+        server._GEMINI_LOCAL.model_used = "gpt-4.1-mini"
 
     def register(self):
         email = f"video-{uuid.uuid4().hex[:8]}@example.test"
@@ -59,7 +59,7 @@ class VideoFrameAiApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 401)
 
-    def test_forwards_ordered_frames_to_groq_gemini_ai_and_returns_result(self):
+    def test_forwards_ordered_frames_to_openai_ai_and_returns_result(self):
         headers = self.register()
         ai_result = json.dumps({
             "verdict": "suspicious",
@@ -79,7 +79,7 @@ class VideoFrameAiApiTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "suspicious")
         self.assertEqual(result["confidence"], "MEDIUM")
         self.assertEqual(result["frames_analyzed"], 8)
-        self.assertEqual(result["model_provider"], "groq")
+        self.assertEqual(result["model_provider"], "openai")
         self.assertTrue(result["ai"])
         system, content = ai_call.call_args.args[:2]
         self.assertEqual(system, server.VIDEO_SYSTEM)
@@ -90,9 +90,9 @@ class VideoFrameAiApiTests(unittest.TestCase):
         self.assertEqual(decoded[-1], b"\xff\xd8\xff\x07\xff\xd9")
         self.assertIn("không phân tích âm thanh", result["note"])
 
-    def test_returns_uncertain_when_groq_and_gemini_both_fail(self):
+    def test_returns_uncertain_when_openai_fails(self):
         headers = self.register()
-        server.set_gemini_failure("AI chính (Groq): HTTP 403 | AI dự phòng (Gemini): HTTP 503", 503)
+        server.set_gemini_failure("OpenAI GPT-4.1 mini HTTP 503", 503)
         with patch.object(server, "ai_generate", return_value=None):
             response = self.client.post(
                 "/api/analyze/video",

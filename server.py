@@ -92,7 +92,7 @@ def record_ai_status(feature, outcome, started=None, request_preview="", failure
     elapsed = round((time.perf_counter() - started) * 1000) if started is not None else None
     success = outcome == "success"
     if not success and not failure_reason:
-        failure_reason = gemini_failure_reason() or "Groq và Gemini không trả về kết quả hợp lệ."
+        failure_reason = gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả về kết quả hợp lệ."
     if success:
         failure_reason = None
         provider_code = None
@@ -130,18 +130,14 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = os.environ.get("DB_PATH", str(DATA_DIR / "scamshield.db"))
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")               # để trống = tắt API quản trị
-# Fixed AI architecture: Groq is the only primary provider; Gemini is the only fallback.
-# These are code-level choices, not environment-switchable provider selectors.
-AI_PROVIDER = "groq"
-AI_FALLBACK_PROVIDER = "gemini"
-AI_TIMEOUT_SEC = max(5, min(60, int(os.environ.get("AI_TIMEOUT_SEC", "30"))))
+# Fixed AI architecture: OpenAI GPT-4.1 mini is the only LLM provider.
+# No automatic provider fallback is configured.
+AI_PROVIDER = "openai"
+AI_FALLBACK_PROVIDER = None
+AI_TIMEOUT_SEC = max(5, min(90, int(os.environ.get("AI_TIMEOUT_SEC", "45"))))
 
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b").strip()
-
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash").strip()
-GEMINI_FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").strip()
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4.1-mini").strip()
 
 # VirusTotal API v3 is used only for user-consented URL reputation checks.
 VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
@@ -513,54 +509,38 @@ def normalize_number(raw):
 
 
 # ----------------------------------------------------------------- tài khoản
-AI_PROVIDER_NAMES = {"groq", "gemini"}
+AI_PROVIDER_NAMES = {"openai"}
 
 
 def normalize_ai_provider(provider):
-    """Accept only the two supported LLM providers."""
+    """Accept only the one supported LLM provider."""
     name = str(provider or "").strip().lower()
     return name if name in AI_PROVIDER_NAMES else ""
 
 
 def resolve_fallback_provider():
-    """Groq always falls back to Gemini; no other provider pairing exists."""
-    return "gemini" if normalize_ai_provider(AI_PROVIDER) == "groq" else None
+    """There is no secondary LLM provider."""
+    return None
 
 
 def provider_api_key(provider):
-    return {
-        "groq": GROQ_API_KEY,
-        "gemini": GEMINI_API_KEY,
-    }.get(normalize_ai_provider(provider), "")
+    return OPENAI_API_KEY if normalize_ai_provider(provider) == "openai" else ""
 
 
 def provider_key_name(provider):
-    return {
-        "groq": "GROQ_API_KEY",
-        "gemini": "GEMINI_API_KEY",
-    }.get(normalize_ai_provider(provider), "GROQ_API_KEY")
+    return "OPENAI_API_KEY"
 
 
 def provider_model_name(provider):
-    return {
-        "groq": GROQ_MODEL,
-        "gemini": GEMINI_MODEL,
-    }.get(normalize_ai_provider(provider))
+    return OPENAI_MODEL if normalize_ai_provider(provider) == "openai" else None
 
 
 def configured_ai_provider():
-    """Return the configured active provider without changing the fixed call order."""
-    primary = normalize_ai_provider(AI_PROVIDER) or "groq"
-    if provider_api_key(primary):
-        return primary
-    fallback = resolve_fallback_provider()
-    if fallback and provider_api_key(fallback):
-        return fallback
-    return "unconfigured"
+    return "openai" if OPENAI_API_KEY else "unconfigured"
 
 
 def provider_is_configured():
-    return bool(GROQ_API_KEY or GEMINI_API_KEY)
+    return bool(OPENAI_API_KEY)
 
 
 def configured_ai_model():
@@ -629,13 +609,13 @@ def health():
         ai=provider_is_configured(),
         ai_provider=configured_ai_provider(),
         ai_model=configured_ai_model(),
-        ai_primary_provider="groq",
-        ai_fallback_provider="gemini",
+        ai_primary_provider="openai",
+        ai_fallback_provider=None,
         media_ai=provider_is_configured(),
         deepfake_ai={
             "configured": provider_is_configured(),
-            "model": GROQ_MODEL,
-            "mode": "groq_gemini_multimodal_frames" if provider_is_configured() else "unavailable",
+            "model": OPENAI_MODEL,
+            "mode": "openai_multimodal_frames" if provider_is_configured() else "unavailable",
         },
         phobert_ai=phobert_health_status(),
         virustotal_ai={
@@ -648,7 +628,7 @@ def health():
 @app.get("/admin/ai-status")
 @admin
 def admin_ai_status():
-    """Tình trạng Groq/Gemini và số liệu chẩn đoán, không chứa transcript."""
+    """Tình trạng OpenAI và số liệu chẩn đoán, không chứa transcript."""
     with _AI_STATUS_LOCK:
         usage = {name: dict(values) for name, values in _AI_STATUS.items()}
     candidates = [(name, values) for name, values in usage.items() if values["last_at"] is not None]
@@ -664,10 +644,10 @@ def admin_ai_status():
             latest[1].get("last_model") or configured_ai_model()
             if latest[1] else configured_ai_model()
         ),
-        "primary_provider": "groq",
-        "primary_configured": bool(GROQ_API_KEY),
-        "fallback_provider": "gemini",
-        "fallback_configured": bool(GEMINI_API_KEY),
+        "primary_provider": "openai",
+        "primary_configured": bool(OPENAI_API_KEY),
+        "fallback_provider": None,
+        "fallback_configured": False,
         "last_call_at": latest[1]["last_at"] if latest[1] else None,
         "last_call_from": ("Theo dõi chat" if latest[0] == "monitor" else "Chatbot thông thường") if latest[0] else None,
         "last_call_result": latest[1]["last_result"] if latest[1] else "Chưa có lượt gọi",
@@ -676,9 +656,8 @@ def admin_ai_status():
     return jsonify(
         server={"ok": True, "time": int(time.time()), "started_at": SERVER_STARTED_AT},
         ai_service=provider_status,
-        gemini=provider_status,  # legacy alias for older admin pages
-        groq_ai={"configured": bool(GROQ_API_KEY), "model": GROQ_MODEL},
-        gemini_ai={"configured": bool(GEMINI_API_KEY), "model": GEMINI_MODEL},
+        openai_ai={"configured": bool(OPENAI_API_KEY), "model": OPENAI_MODEL},
+        openai=provider_status,  # alias used by older provider-neutral admin clients
         media_ai={"configured": provider_is_configured()},
         phobert_ai=phobert_status,
         virustotal_ai={"configured": bool(VIRUSTOTAL_API_KEY), "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured"},
@@ -1945,14 +1924,18 @@ def admin_dashboard():
                    week={k: sum(series[k][-7:]) for k in ("users", "posts", "comments")})
 
 
-# ------------------------------------------------------------------ AI: Groq
-def groq_generate(system, content, max_tokens=700):
-    """Generate with Groq's OpenAI-compatible Chat Completions API."""
+# ------------------------------------------------------------------ AI: OpenAI
+def openai_generate(system, content, max_tokens=700):
+    """Generate with the OpenAI Chat Completions API (GPT-4.1 mini)."""
     set_gemini_failure(None, None)
-    _GEMINI_LOCAL.provider_used = "groq"
-    _GEMINI_LOCAL.model_used = GROQ_MODEL
-    if not GROQ_API_KEY:
-        set_gemini_failure("Chưa cấu hình GROQ_API_KEY trên server.")
+    _GEMINI_LOCAL.provider_used = "openai"
+    _GEMINI_LOCAL.model_used = OPENAI_MODEL
+
+    if not OPENAI_API_KEY:
+        set_gemini_failure("Chưa cấu hình OPENAI_API_KEY trên server.")
+        return None
+    if not OPENAI_MODEL or not re.fullmatch(r"[A-Za-z0-9._-]+", OPENAI_MODEL):
+        set_gemini_failure("Tên model OpenAI không hợp lệ.")
         return None
 
     if isinstance(content, list):
@@ -1966,49 +1949,52 @@ def groq_generate(system, content, max_tokens=700):
                 source = item.get("source") or {}
                 if source.get("type") == "base64" and source.get("data"):
                     mime = str(source.get("media_type") or "image/jpeg")
+                    if not re.fullmatch(r"image/[A-Za-z0-9.+-]+", mime):
+                        mime = "image/jpeg"
                     user_content.append({
                         "type": "image_url",
                         "image_url": {"url": "data:" + mime + ";base64," + str(source["data"])},
                     })
         if not user_content:
-            set_gemini_failure("Yêu cầu gửi Groq không có nội dung hợp lệ.")
+            set_gemini_failure("Yêu cầu gửi OpenAI không có nội dung hợp lệ.")
             return None
     else:
         user_content = str(content)[:MAX_TEXT * 3]
 
     payload = {
-        "model": GROQ_MODEL,
+        "model": OPENAI_MODEL,
         "messages": [
             {"role": "system", "content": str(system)[:12000]},
             {"role": "user", "content": user_content},
         ],
-        "max_tokens": max(128, min(int(max_tokens), 4096)),
+        "max_completion_tokens": max(128, min(int(max_tokens), 4096)),
         "stream": False,
+        "store": False,
     }
-    # JSON mode improves structured ScamShield analyses without constraining normal chat.
-    if re.search(r"(?i)(chỉ trả về.{0,40}json|json hợp lệ|schema:)", str(system)):
+    expects_json = bool(re.search(r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)", str(system)))
+    if expects_json:
         payload["response_format"] = {"type": "json_object"}
 
     req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions",
+        "https://api.openai.com/v1/chat/completions",
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "Authorization": "Bearer " + GROQ_API_KEY,
+            "Authorization": "Bearer " + OPENAI_API_KEY,
         },
         method="POST",
     )
     reasons = {
-        400: "Groq không chấp nhận định dạng yêu cầu hoặc model không hỗ trợ nội dung gửi lên (HTTP 400).",
-        401: "Groq từ chối API key (HTTP 401). Kiểm tra GROQ_API_KEY.",
-        403: "Groq từ chối quyền truy cập (HTTP 403). Kiểm tra quyền tài khoản.",
-        404: "Không tìm thấy model Groq đang cấu hình (HTTP 404).",
+        400: "OpenAI không chấp nhận định dạng yêu cầu hoặc tham số gửi lên (HTTP 400).",
+        401: "OpenAI từ chối API key (HTTP 401). Kiểm tra OPENAI_API_KEY.",
+        403: "OpenAI từ chối quyền truy cập model hoặc dự án (HTTP 403).",
+        404: "Không tìm thấy model OpenAI đang cấu hình (HTTP 404).",
         413: "Yêu cầu vượt kích thước dữ liệu cho phép (HTTP 413).",
-        429: "Groq đã giới hạn tốc độ hoặc hạn mức sử dụng (HTTP 429).",
-        500: "Groq gặp lỗi nội bộ (HTTP 500).",
-        502: "Nhà cung cấp phía sau Groq gặp lỗi (HTTP 502).",
-        503: "Groq hiện quá tải hoặc chưa thể xử lý yêu cầu (HTTP 503).",
-        504: "Groq phản hồi quá thời gian (HTTP 504).",
+        429: "OpenAI giới hạn tốc độ hoặc hạn mức API (HTTP 429). Kiểm tra usage, billing và rate limits.",
+        500: "OpenAI gặp lỗi nội bộ (HTTP 500).",
+        502: "Cổng dịch vụ OpenAI gặp lỗi (HTTP 502).",
+        503: "OpenAI tạm thời quá tải hoặc chưa thể xử lý yêu cầu (HTTP 503).",
+        504: "OpenAI phản hồi quá thời gian (HTTP 504).",
     }
     try:
         with urllib.request.urlopen(req, timeout=AI_TIMEOUT_SEC) as response:
@@ -2016,11 +2002,19 @@ def groq_generate(system, content, max_tokens=700):
         choices = result.get("choices") or []
         if not choices:
             error = result.get("error") or {}
-            message = str(error.get("message") or "Groq không trả về choices.")[:180]
+            detail = str(error.get("message") or "OpenAI không trả về choices.")[:200]
             code = error.get("code")
-            set_gemini_failure("Groq không trả kết quả: " + message, code if isinstance(code, int) else None)
+            set_gemini_failure(
+                "OpenAI không trả kết quả: " + detail,
+                code if isinstance(code, int) else None,
+            )
             return None
+
         message = choices[0].get("message") or {}
+        if str(message.get("refusal") or "").strip():
+            set_gemini_failure("OpenAI từ chối xử lý yêu cầu theo chính sách an toàn.")
+            return None
+
         response_content = message.get("content")
         if isinstance(response_content, list):
             answer = "".join(
@@ -2029,255 +2023,78 @@ def groq_generate(system, content, max_tokens=700):
             )
         else:
             answer = str(response_content or "")
-        _GEMINI_LOCAL.model_used = str(result.get("model") or GROQ_MODEL)[:160]
+
+        _GEMINI_LOCAL.model_used = str(result.get("model") or OPENAI_MODEL)[:160]
         if not answer.strip():
-            set_gemini_failure("Groq trả về phản hồi rỗng.")
+            set_gemini_failure("OpenAI trả về phản hồi rỗng.")
             return None
         return answer.strip()
     except urllib.error.HTTPError as exc:
         try:
-            error_body = json.loads(exc.read(1600).decode("utf-8", errors="replace"))
+            error_body = json.loads(exc.read(2000).decode("utf-8", errors="replace"))
         except Exception:
             error_body = {}
         error = error_body.get("error") if isinstance(error_body, dict) else {}
         if not isinstance(error, dict):
             error = {}
-        detail = str(error.get("message") or "")[:220]
-        error_type = str(error.get("type") or "")[:60]
-        error_code = str(error.get("code") or "")[:60]
-        if GROQ_API_KEY:
-            detail = detail.replace(GROQ_API_KEY, "[API key đã ẩn]")
+        detail = str(error.get("message") or "")[:260]
+        error_type = str(error.get("type") or "")[:80]
+        error_code = str(error.get("code") or "")[:80]
+        if OPENAI_API_KEY:
+            detail = detail.replace(OPENAI_API_KEY, "[API key đã ẩn]")
         detail = re.sub(r"(?i)bearer\s+\S+", "Bearer [đã ẩn]", detail)
-        reason = reasons.get(exc.code, f"Groq trả lỗi HTTP {exc.code}.")
+        reason = reasons.get(exc.code, f"OpenAI trả lỗi HTTP {exc.code}.")
         if detail:
-            reason += " Chi tiết Groq: " + detail
-        request_id = ""
+            reason += " Chi tiết OpenAI: " + detail
         try:
-            request_id = str(exc.headers.get("x-request-id") or "")[:100]
+            request_id = str(exc.headers.get("x-request-id") or exc.headers.get("openai-request-id") or "")[:100]
         except Exception:
             request_id = ""
         set_gemini_failure(reason, exc.code)
         app.logger.warning(
-            "Groq HTTP %s type=%s code=%s request_id=%s detail=%s",
-            exc.code, error_type or "-", error_code or "-", request_id or "-", detail or "không có thông tin chi tiết",
+            "OpenAI HTTP %s type=%s code=%s request_id=%s detail=%s",
+            exc.code, error_type or "-", error_code or "-", request_id or "-",
+            detail or "không có thông tin chi tiết",
         )
         return None
     except (urllib.error.URLError, TimeoutError, socket.timeout):
-        set_gemini_failure("Không kết nối được Groq: lỗi mạng hoặc hết thời gian chờ.")
-        app.logger.warning("Groq request failed: network/timeout")
+        set_gemini_failure("Không kết nối được OpenAI: lỗi mạng hoặc hết thời gian chờ.")
+        app.logger.warning("OpenAI request failed: network/timeout")
         return None
     except (ValueError, json.JSONDecodeError):
-        set_gemini_failure("Groq trả dữ liệu không đọc được.")
-        app.logger.warning("Groq returned invalid JSON")
+        set_gemini_failure("OpenAI trả dữ liệu không đọc được.")
+        app.logger.warning("OpenAI returned invalid JSON")
         return None
-
-
-def gemini(system, content, max_tokens=700):
-    """Call Gemini as the configured Groq fallback only."""
-    set_gemini_failure(None, None)
-    _GEMINI_LOCAL.provider_used = "gemini"
-    _GEMINI_LOCAL.model_used = GEMINI_MODEL
-    if not GEMINI_API_KEY:
-        set_gemini_failure("Chưa cấu hình Gemini API Key.")
-        return None
-
-    if not GEMINI_MODEL or not re.fullmatch(r"[A-Za-z0-9._-]+", GEMINI_MODEL):
-        app.logger.error("GEMINI_MODEL không hợp lệ")
-        set_gemini_failure("Tên model Gemini chính không hợp lệ.")
-        return None
-    if GEMINI_FALLBACK_MODEL and not re.fullmatch(r"[A-Za-z0-9._-]+", GEMINI_FALLBACK_MODEL):
-        app.logger.error("GEMINI_FALLBACK_MODEL không hợp lệ")
-        set_gemini_failure("Tên model Gemini dự phòng không hợp lệ.")
-        return None
-
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "image":
-                source = item.get("source") or {}
-                if source.get("type") == "base64" and source.get("data"):
-                    parts.append({"inlineData": {
-                        "mimeType": str(source.get("media_type") or "image/jpeg"),
-                        "data": str(source["data"])
-                    }})
-            elif item.get("type") == "text" and item.get("text"):
-                parts.append({"text": str(item["text"])[:MAX_TEXT]})
-        if not parts:
-            set_gemini_failure("Yêu cầu gửi Gemini không có nội dung hợp lệ.")
-            return None
-    else:
-        parts = [{"text": str(content)[:MAX_TEXT * 3]}]
-
-    generation_config = {
-        "maxOutputTokens": max(128, min(int(max_tokens), 4096))
-    }
-    # Gemini defaults to plain text. Explicitly request JSON whenever the caller's
-    # contract requires structured output (monitoring, media, and risk analysis).
-    expects_json = bool(re.search(
-        r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)",
-        str(system),
-    ))
-    if expects_json:
-        generation_config["responseMimeType"] = "application/json"
-
-    payload = {
-        "systemInstruction": {"parts": [{"text": str(system)[:12000]}]},
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": generation_config,
-    }
-    reasons = {
-        400: "Gemini từ chối yêu cầu (HTTP 400). Kiểm tra định dạng nội dung gửi lên.",
-        401: "Gemini từ chối API Key (HTTP 401). Kiểm tra lại khóa API.",
-        403: "Gemini không cấp quyền truy cập (HTTP 403). Kiểm tra quyền API hoặc model.",
-        404: "Không tìm thấy model Gemini (HTTP 404). Kiểm tra tên model đang cấu hình.",
-        429: "Gemini đang giới hạn số lượt gọi (HTTP 429). Kiểm tra hạn mức rồi thử lại sau.",
-        500: "Gemini gặp sự cố nội bộ (HTTP 500).",
-        502: "Cổng dịch vụ Gemini gặp lỗi (HTTP 502).",
-        503: "Gemini tạm thời quá tải (HTTP 503 / UNAVAILABLE).",
-        504: "Gemini phản hồi quá thời gian (HTTP 504 / DEADLINE_EXCEEDED)."
-    }
-    retryable_codes = {403, 404, 429, 500, 502, 503, 504}
-
-    def call_model(model):
-        url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"content-type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
-            method="POST"
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=20) as response:
-                result = json.load(response)
-            candidates = result.get("candidates") or []
-            if not candidates:
-                return None, "Gemini không trả kết quả; có thể phản hồi đã bị bộ lọc an toàn chặn.", None, False
-            response_parts = (candidates[0].get("content") or {}).get("parts") or []
-            answer = "".join(str(part.get("text", "")) for part in response_parts if part.get("text"))
-            if not answer.strip():
-                return None, "Gemini trả về phản hồi rỗng.", None, False
-            return answer.strip(), None, None, False
-        except urllib.error.HTTPError as exc:
-            try:
-                detail = exc.read(1200).decode("utf-8", errors="replace")
-            except Exception:
-                detail = ""
-            reason = reasons.get(exc.code, f"Gemini trả lỗi HTTP {exc.code}.")
-            app.logger.warning("Gemini model %s HTTP %s: %s", model, exc.code, detail[:350])
-            return None, reason, exc.code, exc.code in retryable_codes
-        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
-            app.logger.warning("Không kết nối được Gemini model %s: %s", model, type(exc).__name__)
-            return None, "Không kết nối được Gemini: lỗi mạng hoặc hết thời gian chờ.", None, True
-        except (ValueError, json.JSONDecodeError):
-            app.logger.warning("Gemini model %s trả dữ liệu không đọc được", model)
-            return None, "Gemini trả dữ liệu không đọc được.", None, False
-
-    # Primary model: one initial attempt and one bounded retry after a short backoff.
-    answer, failure, code, retryable = call_model(GEMINI_MODEL)
-    if answer:
-        set_gemini_failure(None, None)
-        _GEMINI_LOCAL.model_used = GEMINI_MODEL
-        return answer
-    if not retryable:
-        set_gemini_failure(failure, code)
-        return None
-
-    app.logger.warning("Gemini model %s gặp lỗi tạm thời; thử lại một lần.", GEMINI_MODEL)
-    time.sleep(1.0)
-    answer, retry_failure, retry_code, retryable = call_model(GEMINI_MODEL)
-    if answer:
-        set_gemini_failure(None, None)
-        _GEMINI_LOCAL.model_used = GEMINI_MODEL
-        return answer
-    failure, code = retry_failure, retry_code
-
-    # If still unavailable, try one lightweight stable fallback model.
-    fallback = GEMINI_FALLBACK_MODEL
-    if retryable and fallback and fallback != GEMINI_MODEL:
-        app.logger.warning("Gemini model %s vẫn lỗi; chuyển sang model dự phòng %s.", GEMINI_MODEL, fallback)
-        time.sleep(0.5)
-        answer, fallback_failure, fallback_code, _ = call_model(fallback)
-        if answer:
-            set_gemini_failure(None, None)
-            _GEMINI_LOCAL.model_used = fallback
-            app.logger.warning("Gemini đã xử lý thành công bằng model dự phòng %s.", fallback)
-            return answer
-        failure, code = fallback_failure, fallback_code
-
-    set_gemini_failure(failure or "Gemini không trả kết quả sau khi thử lại.", code)
-    return None
 
 
 def call_ai_provider(provider, system, content, max_tokens=700):
-    """Dispatch only to Groq or Gemini."""
-    adapters = {"groq": groq_generate, "gemini": gemini}
-    adapter = adapters.get(normalize_ai_provider(provider))
-    if adapter is None:
-        set_gemini_failure("Nhà cung cấp không nằm trong cấu hình cho phép.")
+    """Dispatch only to the fixed OpenAI provider."""
+    if normalize_ai_provider(provider) != "openai":
+        set_gemini_failure("Nhà cung cấp AI không được hỗ trợ.")
         return None
-    return adapter(system, content, max_tokens=max_tokens)
+    return openai_generate(system, content, max_tokens=max_tokens)
 
 
 def ai_generate(system, content, max_tokens=700):
-    """Always call Groq first, then Gemini once as the only AI fallback."""
-    primary = "groq"
-    fallback = "gemini"
+    """Use OpenAI GPT-4.1 mini only; do not silently fall back to another provider."""
     _GEMINI_LOCAL.failover_from = None
     _GEMINI_LOCAL.failover_reason = None
-    expects_json = bool(re.search(
-        r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)",
-        str(system),
-    ))
+    _GEMINI_LOCAL.provider_used = "openai"
+    _GEMINI_LOCAL.model_used = OPENAI_MODEL
+    expects_json = bool(re.search(r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)", str(system)))
 
-    def usable(answer):
-        if not isinstance(answer, str) or not answer.strip():
-            return False
-        return not expects_json or isinstance(parse_json(answer), dict)
-
-    primary_answer = call_ai_provider(primary, system, content, max_tokens=max_tokens)
-    if usable(primary_answer):
-        return primary_answer
-    if primary_answer:
-        set_gemini_failure("Groq trả nội dung nhưng không đúng JSON mà endpoint yêu cầu.")
-
-    primary_reason = gemini_failure_reason() or "Groq không trả kết quả hợp lệ."
-    primary_code = gemini_failure_code()
-    if not GEMINI_API_KEY:
-        _GEMINI_LOCAL.provider_used = primary
-        _GEMINI_LOCAL.model_used = GROQ_MODEL
-        set_gemini_failure(
-            primary_reason + " Gemini dự phòng chưa cấu hình GEMINI_API_KEY.",
-            primary_code,
-        )
+    answer = call_ai_provider("openai", system, content, max_tokens=max_tokens)
+    if not isinstance(answer, str) or not answer.strip():
         return None
-
-    app.logger.warning("Groq thất bại; chuyển sang Gemini dự phòng.")
-    fallback_answer = call_ai_provider(fallback, system, content, max_tokens=max_tokens)
-    if usable(fallback_answer):
-        _GEMINI_LOCAL.failover_from = primary
-        _GEMINI_LOCAL.failover_reason = primary_reason[:240]
-        app.logger.warning("Gemini đã xử lý yêu cầu sau khi Groq thất bại.")
-        return fallback_answer
-    if fallback_answer:
-        set_gemini_failure("Gemini trả nội dung nhưng không đúng JSON mà endpoint yêu cầu.")
-    fallback_reason = gemini_failure_reason() or "Gemini không trả kết quả hợp lệ."
-    fallback_code = gemini_failure_code()
-    _GEMINI_LOCAL.provider_used = fallback
-    _GEMINI_LOCAL.model_used = ai_model_used() or GEMINI_MODEL
-    set_gemini_failure(
-        "AI chính (Groq): " + primary_reason
-        + " | AI dự phòng (Gemini): " + fallback_reason,
-        fallback_code,
-    )
-    return None
+    if expects_json and not isinstance(parse_json(answer), dict):
+        set_gemini_failure("OpenAI trả nội dung nhưng không đúng JSON mà endpoint yêu cầu.")
+        return None
+    return answer.strip()
 
 
 def text_ai(system, content, max_tokens=700):
-    """Backwards-compatible helper; actual provider is selected by AI_PROVIDER."""
+    """Backwards-compatible helper; GPT-4.1 mini is the fixed server model."""
     return ai_generate(system, content, max_tokens=max_tokens)
-
 
 def parse_json(txt):
     if not txt:
@@ -2320,7 +2137,7 @@ CHAT_SYSTEM = (
 
 
 def normalize_conversation_memory(value):
-    """Bound the device-local conversation memory returned by Gemini."""
+    """Bound the device-local conversation memory returned by OpenAI GPT-4.1 mini."""
     if not isinstance(value, dict):
         value = {}
 
@@ -2345,7 +2162,7 @@ def normalize_conversation_memory(value):
 
 
 def normalize_conversation_analysis(raw):
-    """Validate and bound Gemini's structured risk result before returning it to the app."""
+    """Validate and bound OpenAI's structured risk result before returning it to the app."""
     parsed = parse_json(raw)
     if not isinstance(parsed, dict):
         return None
@@ -2692,16 +2509,12 @@ def monitor_conversation_api():
         _GEMINI_LOCAL.provider_used = primary_provider if primary_provider in AI_PROVIDER_NAMES else "unconfigured"
         _GEMINI_LOCAL.model_used = provider_model_name(primary_provider)
         required_key = provider_key_name(AI_PROVIDER)
-        fallback = resolve_fallback_provider()
-        fallback_note = (
-            " hoặc " + provider_key_name(fallback) if fallback else ""
-        )
         record_ai_status(
             "monitor", "failure", time.perf_counter(),
             "Phân tích cuộc trò chuyện (chưa cấu hình nhà cung cấp AI).",
-            "Chưa cấu hình " + required_key + fallback_note + " trên máy chủ.",
+            "Chưa cấu hình " + required_key + " trên máy chủ.",
         )
-        raise ApiError("Chưa cấu hình GROQ_API_KEY và/hoặc GEMINI_API_KEY trên máy chủ.", 503)
+        raise ApiError("Chưa cấu hình OPENAI_API_KEY trên máy chủ.", 503)
 
     request_data = body()
     incoming = request_data.get("messages")
@@ -2849,7 +2662,7 @@ def monitor_conversation_api():
     if normalized is None:
         reason = gemini_failure_reason() or "Nhà cung cấp AI trả nội dung không đúng cấu trúc phân tích yêu cầu."
         record_ai_status("monitor", "failure", ai_started, request_preview, reason, gemini_failure_code())
-        raise ApiError("Groq và Gemini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
+        raise ApiError("OpenAI GPT-4.1 mini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
     normalized, phobert_decision = apply_phobert_warning_fusion(
         normalized, phobert_result, phobert_messages, status=phobert_status
     )
@@ -2894,11 +2707,11 @@ def chat_api():
     record_ai_status(
         "chat", "success" if ai_answered else "failure", ai_started,
         sanitize_ai_preview(message),
-        None if ai_answered else (gemini_failure_reason() or "Groq và Gemini không trả lời được yêu cầu."),
+        None if ai_answered else (gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả lời được yêu cầu."),
         gemini_failure_code(),
     )
     if not ai_answered:
-        raise ApiError("Groq và Gemini hiện chưa xử lý được yêu cầu. Vui lòng thử lại sau.", 503)
+        raise ApiError("OpenAI GPT-4.1 mini hiện chưa xử lý được yêu cầu. Vui lòng thử lại sau.", 503)
     return jsonify(reply=str(answer)[:4000], mode="assistant", risk=None, ai=True)
 
 
@@ -2918,10 +2731,10 @@ def analyze_text():
     if not ai_ok:
         reason = gemini_failure_reason() or (
             "AI trả nội dung không đúng JSON phân tích." if raw_ai
-            else "Groq và Gemini không trả kết quả phân tích."
+            else "OpenAI GPT-4.1 mini không trả kết quả phân tích."
         )
         record_ai_status("chat", "failure", ai_started, sanitize_ai_preview(text), reason, gemini_failure_code())
-        raise ApiError("Groq và Gemini chưa trả được kết quả phân tích hợp lệ. Vui lòng thử lại sau.", 502)
+        raise ApiError("OpenAI GPT-4.1 mini chưa trả được kết quả phân tích hợp lệ. Vui lòng thử lại sau.", 502)
 
     risk = int(max(0, min(100, ai["risk"])))
     reasons = ai.get("reasons")
@@ -3183,7 +2996,7 @@ def analyze_media():
     ai_ok = isinstance(ai, dict) and isinstance(ai.get("fake_probability"), (int, float))
     preview = f"Kiểm tra ảnh ({mime}, {len(img)} byte). Không lưu tệp ảnh."
     if not ai_ok:
-        reason = gemini_failure_reason() or "Groq và Gemini không trả được kết quả phân tích ảnh hợp lệ."
+        reason = gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả được kết quả phân tích ảnh hợp lệ."
         record_ai_status("chat", "failure", ai_started, preview, reason, gemini_failure_code())
         return jsonify(
             verdict="uncertain", score=0.5,
@@ -3204,7 +3017,7 @@ def analyze_media():
 @app.post("/api/analyze/video")
 @auth
 def analyze_video():
-    """Analyze sampled video-call frames using Groq, then Gemini as the only fallback."""
+    """Analyze sampled video-call frames using OpenAI GPT-4.1 mini only."""
     rate_limit(("video", g.user["id"]), 8)
     d = body()
     frames = d.get("frames")
@@ -3273,12 +3086,12 @@ def analyze_video():
     valid = isinstance(result, dict) and isinstance(result.get("fake_probability"), (int, float))
     preview = f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình."
     if not valid:
-        reason = gemini_failure_reason() or "Groq và Gemini không trả kết quả video hợp lệ."
+        reason = gemini_failure_reason() or "OpenAI GPT-4.1 mini không trả kết quả video hợp lệ."
         record_ai_status("chat", "failure", ai_started, preview, reason, gemini_failure_code())
         return jsonify(
             verdict="uncertain", confidence="LOW", frames_analyzed=0,
             note="AI hiện không phân tích được chuỗi khung hình. Video chưa được xác minh.",
-            detector="Groq/Gemini", model_status="unavailable", ai=False,
+            detector="OpenAI GPT-4.1 mini", model_status="unavailable", ai=False,
         )
     probability = max(0.0, min(1.0, float(result["fake_probability"])))
     verdict = str(result.get("verdict") or "").lower()
@@ -3295,7 +3108,7 @@ def analyze_video():
     return jsonify(
         verdict=verdict, confidence=confidence, frames_analyzed=len(frames),
         fake_probability=round(probability, 4), note=note,
-        detector="Groq/Gemini", model_provider=ai_provider_used(),
+        detector="OpenAI GPT-4.1 mini", model_provider=ai_provider_used(),
         model=ai_model_used(), model_status="ok", ai=True,
     )
 

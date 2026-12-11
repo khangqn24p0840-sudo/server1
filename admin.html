@@ -215,7 +215,7 @@ table{font-size:13px}th,td{border-color:#2b3767}th{color:#9baad2}td{color:#dbe3f
               <div class="service-network" id="dash-system">
                 <div class="network-node"><span>◉</span><b>Server API</b><small>Đang kiểm tra</small></div>
                 <div class="network-link"></div>
-                <div class="network-node"><span>✦</span><b>AI chính + dự phòng</b><small>Đang kiểm tra</small></div>
+                <div class="network-node"><span>✦</span><b>OpenAI GPT-4.1 mini</b><small>Đang kiểm tra</small></div>
                 <div class="network-link"></div>
                 <div class="network-node"><span>▦</span><b>ML TFLite</b><small>Đang kiểm tra</small></div>
               </div>
@@ -280,7 +280,7 @@ table{font-size:13px}th,td{border-color:#2b3767}th{color:#9baad2}td{color:#dbe3f
       <div class="row"><b>Giám sát AI & máy chủ</b><span style="flex:1"></span><span class="mu" id="ai-updated">Đang tải…</span><button id="ai-refresh">Làm mới</button></div>
       <div class="stats" id="ai-cards"></div>
       <div class="grid2">
-        <div class="card"><h3>Nhà cung cấp AI và dự phòng</h3><div id="ai-gemini"></div></div>
+        <div class="card"><h3>Nhà cung cấp AI</h3><div id="ai-gemini"></div></div>
         <div class="card"><h3>Theo dõi chat – phân tích hội thoại</h3><div id="ai-monitor"></div></div>
         <div class="card"><h3>Chatbot thông thường</h3><div id="ai-chat"></div></div>
         <div class="card"><h3>Máy chủ & model ML</h3><div id="ai-system"></div></div>
@@ -675,7 +675,7 @@ async function loadAiStatus() {
     sys.append(statusLine("PhoBERT NEW_1307 V5", d.phobert_ai.available ? "Đã nạp và sẵn sàng" : d.phobert_ai.configured ? "Chưa nạp hoặc mất kết nối" : "Chưa cấu hình", !!d.phobert_ai.available));
     sys.append(statusLine("Model PhoBERT", d.phobert_ai.model || "—", !!d.phobert_ai.available));
     const summary = $("#dash-ai-summary");
-    if (summary) summary.textContent = d.ai_service.configured ? (d.ai_service.provider.toUpperCase() + " đã được cấu hình. Tình trạng phân tích thực tế được thống kê riêng bên dưới.") : "Chưa cấu hình API key cho Groq hoặc Gemini; AI chưa thể phân tích và không có bộ quy tắc thay thế.";
+    if (summary) summary.textContent = d.ai_service.configured ? (d.ai_service.provider.toUpperCase() + " đã được cấu hình. Tình trạng phân tích thực tế được thống kê riêng bên dưới.") : "Chưa cấu hình OPENAI_API_KEY; AI chưa thể phân tích và không có bộ quy tắc thay thế.";
     const pills = $("#dash-ai-pills");
     if (pills) {
       pills.replaceChildren();
