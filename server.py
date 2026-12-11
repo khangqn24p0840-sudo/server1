@@ -92,7 +92,7 @@ def record_ai_status(feature, outcome, started=None, request_preview="", failure
     elapsed = round((time.perf_counter() - started) * 1000) if started is not None else None
     success = outcome == "success"
     if not success and not failure_reason:
-        failure_reason = gemini_failure_reason() or "Nhà cung cấp AI không trả về kết quả hợp lệ."
+        failure_reason = gemini_failure_reason() or "Groq và Gemini không trả về kết quả hợp lệ."
     if success:
         failure_reason = None
         provider_code = None
@@ -130,31 +130,22 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = os.environ.get("DB_PATH", str(DATA_DIR / "scamshield.db"))
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "")               # để trống = tắt API quản trị
-# Provider selector: changing only AI_PROVIDER switches the primary provider.
-# Default fallback: Groq -> Gemini; set AI_FALLBACK_PROVIDER=auto to restore automatic provider pairing.
-AI_PROVIDER = os.environ.get("AI_PROVIDER", "groq").strip().lower()
-AI_FALLBACK_PROVIDER = os.environ.get("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
+# Fixed AI architecture: Groq is the only primary provider; Gemini is the only fallback.
+# These are code-level choices, not environment-switchable provider selectors.
+AI_PROVIDER = "groq"
+AI_FALLBACK_PROVIDER = "gemini"
 AI_TIMEOUT_SEC = max(5, min(60, int(os.environ.get("AI_TIMEOUT_SEC", "30"))))
-
-OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.1-sol").strip()
 
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "qwen/qwen3.8-27b").strip()
-ANTHROPIC_API_KEY = (
-    os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    or os.environ.get("CLAUDE_API_KEY", "").strip()
-)
-CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5").strip()
 
-# Legacy provider adapters are kept so old deployments can still switch by env value.
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.6-flash").strip()
 GEMINI_FALLBACK_MODEL = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash").strip()
-VIETQR_CLIENT_ID = os.environ.get("VIETQR_CLIENT_ID", "").strip()
-VIETQR_API_KEY = os.environ.get("VIETQR_API_KEY", "").strip()
+
+# VirusTotal API v3 is used only for user-consented URL reputation checks.
+VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
+VIRUSTOTAL_TIMEOUT_SEC = max(3, min(20, int(os.environ.get("VIRUSTOTAL_TIMEOUT_SEC", "12"))))
 ALLOW_REGISTRATION = os.environ.get("ALLOW_REGISTRATION", "true").lower() == "true"
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "true").lower() == "true"  # sau Caddy/Nginx
 # true = trang/API quản trị chỉ mở được từ chính máy chạy server (an toàn khi dùng ngrok/tunnel)
@@ -167,20 +158,6 @@ REPORT_HIDE = int(os.environ.get("REPORT_HIDE", "3"))  # số người báo cáo
 TOKEN_DAYS = int(os.environ.get("TOKEN_DAYS", "30"))
 MAX_TEXT = 5000
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
-
-# DeepfakeBench runs as a separate inference service. The Flask server only
-# forwards consented face crops; it never pretends a missing model is safe.
-DEEPFAKEBENCH_URL = os.environ.get("DEEPFAKEBENCH_URL", "").strip()
-DEEPFAKEBENCH_API_KEY = os.environ.get("DEEPFAKEBENCH_API_KEY", "").strip()
-DEEPFAKEBENCH_MODEL = os.environ.get("DEEPFAKEBENCH_MODEL", "ftcn").strip().lower() or "ftcn"
-DEEPFAKEBENCH_TIMEOUT_SEC = max(3, min(60, int(os.environ.get("DEEPFAKEBENCH_TIMEOUT_SEC", "25"))))
-
-# Optional remote PhoBERT NEW_1307 V5 FP32 auxiliary inference service.
-# Keep the heavy PyTorch runtime off the lightweight Flask/API server.
-PHOBERT_URL = os.environ.get("PHOBERT_URL", "").strip().rstrip("/")
-PHOBERT_API_KEY = os.environ.get("PHOBERT_API_KEY", "").strip()
-PHOBERT_TIMEOUT_SEC = max(3, min(45, int(os.environ.get("PHOBERT_TIMEOUT_SEC", "20"))))
-PHOBERT_MODEL_NAME = "NEW_1307_V5_FP32"
 
 # VirusTotal API v3: the user's URL is sent only after the app's separate opt-in.
 VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "").strip()
@@ -532,88 +509,62 @@ def normalize_number(raw):
 
 
 # ----------------------------------------------------------------- tài khoản
-AI_PROVIDER_ALIASES = {"chatgpt": "openai"}
-AI_PROVIDER_NAMES = {"openai", "groq", "claude", "openrouter", "gemini"}
+AI_PROVIDER_NAMES = {"groq", "gemini"}
 
 
 def normalize_ai_provider(provider):
-    """Normalize friendly provider aliases to canonical API identifiers."""
+    """Accept only the two supported LLM providers."""
     name = str(provider or "").strip().lower()
-    return AI_PROVIDER_ALIASES.get(name, name)
+    return name if name in AI_PROVIDER_NAMES else ""
 
 
 def resolve_fallback_provider():
-    """Resolve configured fallback; auto selects an independent provider for the primary."""
-    primary = normalize_ai_provider(AI_PROVIDER)
-    configured = normalize_ai_provider(AI_FALLBACK_PROVIDER or "auto")
-    if configured == "auto":
-        automatic_pairs = {
-            "openai": "groq",
-            "groq": "claude",
-            "claude": "groq",
-        }
-        return automatic_pairs.get(primary)
-    if configured in AI_PROVIDER_NAMES and configured != primary:
-        return configured
-    return None
+    """Groq always falls back to Gemini; no other provider pairing exists."""
+    return "gemini" if normalize_ai_provider(AI_PROVIDER) == "groq" else None
 
 
 def provider_api_key(provider):
     return {
-        "openai": OPENAI_API_KEY,
         "groq": GROQ_API_KEY,
-        "claude": ANTHROPIC_API_KEY,
-        "openrouter": OPENROUTER_API_KEY,
         "gemini": GEMINI_API_KEY,
     }.get(normalize_ai_provider(provider), "")
 
 
 def provider_key_name(provider):
     return {
-        "openai": "OPENAI_API_KEY",
         "groq": "GROQ_API_KEY",
-        "claude": "ANTHROPIC_API_KEY",
-        "openrouter": "OPENROUTER_API_KEY",
         "gemini": "GEMINI_API_KEY",
-    }.get(normalize_ai_provider(provider), "AI_PROVIDER")
+    }.get(normalize_ai_provider(provider), "GROQ_API_KEY")
 
 
 def provider_model_name(provider):
     return {
-        "openai": OPENAI_MODEL,
         "groq": GROQ_MODEL,
-        "claude": CLAUDE_MODEL,
-        "openrouter": OPENROUTER_MODEL,
         "gemini": GEMINI_MODEL,
     }.get(normalize_ai_provider(provider))
 
 
 def configured_ai_provider():
-    """Return the canonical provider that can serve requests, including configured failover."""
-    primary = normalize_ai_provider(AI_PROVIDER)
-    if primary in AI_PROVIDER_NAMES and provider_api_key(primary):
+    """Return the configured active provider without changing the fixed call order."""
+    primary = normalize_ai_provider(AI_PROVIDER) or "groq"
+    if provider_api_key(primary):
         return primary
     fallback = resolve_fallback_provider()
     if fallback and provider_api_key(fallback):
         return fallback
-    return "rules"
+    return "unconfigured"
 
 
 def provider_is_configured():
-    primary = normalize_ai_provider(AI_PROVIDER)
-    fallback = resolve_fallback_provider()
-    return bool(
-        (primary in AI_PROVIDER_NAMES and provider_api_key(primary))
-        or (fallback and provider_api_key(fallback))
-    )
+    return bool(GROQ_API_KEY or GEMINI_API_KEY)
 
 
 def configured_ai_model():
-    return provider_model_name(configured_ai_provider())
+    provider = configured_ai_provider()
+    return provider_model_name(provider)
 
 
 def ai_provider_used():
-    # The request-local value is authoritative for the model call that just completed.
     return getattr(_GEMINI_LOCAL, "provider_used", None) or configured_ai_provider()
 
 
@@ -621,83 +572,40 @@ def ai_model_used():
     return getattr(_GEMINI_LOCAL, "model_used", None) or configured_ai_model()
 
 
-def phobert_health_status():
-    """Probe the remote PhoBERT service; distinguish configured from actually loaded."""
-    configured = bool(PHOBERT_URL and len(PHOBERT_API_KEY) >= 32)
-    status = {
-        "configured": configured,
-        "available": False,
-        "model": PHOBERT_MODEL_NAME,
-        "mode": "unavailable" if configured else "disabled",
-        "loaded": False,
-    }
-    if not configured:
-        return status
-    try:
-        parsed = urlparse(PHOBERT_URL)
-        if (
-            parsed.scheme not in ("http", "https")
-            or not parsed.netloc
-            or (parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"))
-        ):
-            return status
-        req = urllib.request.Request(
-            PHOBERT_URL + "/health",
-            headers={"Accept": "application/json"},
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=min(PHOBERT_TIMEOUT_SEC, 4)) as response:
-            raw = response.read(16 * 1024 + 1)
-        if len(raw) > 16 * 1024:
-            return status
-        payload = json.loads(raw.decode("utf-8"))
-        loaded = (
-            isinstance(payload, dict)
-            and payload.get("ok") is True
-            and payload.get("loaded") is True
-            and payload.get("model") == PHOBERT_MODEL_NAME
-        )
-        status["loaded"] = bool(loaded)
-        status["available"] = bool(loaded)
-        status["mode"] = "remote_auxiliary" if loaded else "unavailable"
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
-        pass
-    except Exception:
-        app.logger.warning("PhoBERT health probe failed")
-    return status
-
-
 @app.get("/health")
 def health():
-    provider = configured_ai_provider()
-    phobert_status = phobert_health_status()
     return jsonify(
         ok=True,
         ai=provider_is_configured(),
-        ai_provider=provider,
+        ai_provider=configured_ai_provider(),
         ai_model=configured_ai_model(),
-        ai_primary_provider=normalize_ai_provider(AI_PROVIDER),
-        ai_fallback_provider=resolve_fallback_provider(),
+        ai_primary_provider="groq",
+        ai_fallback_provider="gemini",
         media_ai=provider_is_configured(),
         deepfake_ai={
-            "configured": bool(DEEPFAKEBENCH_URL),
-            "model": DEEPFAKEBENCH_MODEL,
-            "mode": "deepfakebench_remote" if DEEPFAKEBENCH_URL else "not_configured",
+            "configured": provider_is_configured(),
+            "model": GROQ_MODEL,
+            "mode": "groq_gemini_multimodal_frames" if provider_is_configured() else "unavailable",
         },
-        phobert_ai=phobert_status,
-        virustotal_ai={"configured": bool(VIRUSTOTAL_API_KEY), "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured"},
+        phobert_ai={
+            "configured": False, "available": False, "loaded": False,
+            "model": None, "mode": "disabled",
+        },
+        virustotal_ai={
+            "configured": bool(VIRUSTOTAL_API_KEY),
+            "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured",
+        },
     )
 
 
 @app.get("/admin/ai-status")
 @admin
 def admin_ai_status():
-    """Tình trạng AI/server và số liệu chẩn đoán không chứa transcript."""
+    """Tình trạng Groq/Gemini và số liệu chẩn đoán, không chứa transcript."""
     with _AI_STATUS_LOCK:
         usage = {name: dict(values) for name, values in _AI_STATUS.items()}
     candidates = [(name, values) for name, values in usage.items() if values["last_at"] is not None]
     latest = max(candidates, key=lambda pair: pair[1]["last_at"]) if candidates else (None, None)
-    phobert_status = phobert_health_status()
     provider_status = {
         "configured": provider_is_configured(),
         "provider": (
@@ -708,20 +616,23 @@ def admin_ai_status():
             latest[1].get("last_model") or configured_ai_model()
             if latest[1] else configured_ai_model()
         ),
-        "primary_provider": normalize_ai_provider(AI_PROVIDER),
-        "primary_configured": bool(provider_api_key(AI_PROVIDER)),
-        "fallback_provider": resolve_fallback_provider(),
-        "fallback_configured": bool(provider_api_key(resolve_fallback_provider())),
+        "primary_provider": "groq",
+        "primary_configured": bool(GROQ_API_KEY),
+        "fallback_provider": "gemini",
+        "fallback_configured": bool(GEMINI_API_KEY),
         "last_call_at": latest[1]["last_at"] if latest[1] else None,
         "last_call_from": ("Theo dõi chat" if latest[0] == "monitor" else "Chatbot thông thường") if latest[0] else None,
         "last_call_result": latest[1]["last_result"] if latest[1] else "Chưa có lượt gọi",
+        "last_failure_reason": latest[1].get("last_failure_reason") if latest[1] else None,
     }
     return jsonify(
         server={"ok": True, "time": int(time.time()), "started_at": SERVER_STARTED_AT},
         ai_service=provider_status,
         gemini=provider_status,  # legacy alias for older admin pages
+        groq_ai={"configured": bool(GROQ_API_KEY), "model": GROQ_MODEL},
+        gemini_ai={"configured": bool(GEMINI_API_KEY), "model": GEMINI_MODEL},
         media_ai={"configured": provider_is_configured()},
-        phobert_ai=phobert_status,
+        phobert_ai={"configured": False, "available": False, "loaded": False, "mode": "disabled"},
         virustotal_ai={"configured": bool(VIRUSTOTAL_API_KEY), "mode": "ready" if VIRUSTOTAL_API_KEY else "not_configured"},
         monitor_chat=usage["monitor"],
         normal_chat=usage["chat"],
@@ -1801,7 +1712,117 @@ def _news_loop():
         time.sleep(60)
 
 
-def start_news_worker():
+def @app.post("/api/analyze/video")
+@auth
+def analyze_video():
+    """Analyze an ordered set of consented video frames using Groq, then Gemini fallback."""
+    rate_limit(("video", g.user["id"]), 8)
+    d = body()
+    frames = d.get("frames")
+    if not isinstance(frames, list) or not (MIN_VIDEO_FRAMES <= len(frames) <= MAX_VIDEO_FRAMES):
+        raise ApiError(f"Cần gửi từ {MIN_VIDEO_FRAMES} đến {MAX_VIDEO_FRAMES} khung hình.")
+    try:
+        duration_ms = int(d.get("duration_ms", 0))
+    except (TypeError, ValueError):
+        raise ApiError("Thời lượng video không hợp lệ.")
+    if duration_ms < 3000 or duration_ms > 30000:
+        raise ApiError("Thời lượng phân tích phải trong khoảng 3–30 giây.")
+
+    content = [{
+        "type": "text",
+        "text": (
+            "Đây là chuỗi khung hình được lấy mẫu từ một video call. "
+            "Đánh giá dấu hiệu hình ảnh bất thường có thể gợi ý giả mạo, nhưng không thể xác thực danh tính. "
+            "Các khung hình được cung cấp theo thứ tự thời gian; không giả định đã xem được âm thanh hoặc chuyển động liên tục."
+        ),
+    }]
+    total_bytes = 0
+    previous_timestamp = -1
+    allowed_mimes = {"image/jpeg", "image/png", "image/webp"}
+    for index, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise ApiError(f"Khung hình {index + 1} không hợp lệ.")
+        mime = str(frame.get("mime", "image/jpeg")).lower().strip()
+        if mime not in allowed_mimes:
+            raise ApiError(f"Định dạng khung hình {index + 1} không được hỗ trợ.")
+        try:
+            timestamp_ms = int(frame.get("timestamp_ms", -1))
+        except (TypeError, ValueError):
+            raise ApiError(f"Mốc thời gian khung hình {index + 1} không hợp lệ.")
+        if timestamp_ms < 0 or timestamp_ms <= previous_timestamp or timestamp_ms > duration_ms + 1000:
+            raise ApiError("Các mốc thời gian khung hình phải tăng dần và nằm trong thời lượng video.")
+        previous_timestamp = timestamp_ms
+
+        encoded = str(frame.get("data", "")).strip()
+        if encoded.startswith("data:"):
+            encoded = encoded.split(",", 1)[-1]
+        try:
+            image_bytes = base64.b64decode(encoded, validate=True)
+        except Exception:
+            raise ApiError(f"Không giải mã được khung hình {index + 1}.")
+        if not image_bytes or len(image_bytes) > MAX_VIDEO_FRAME_BYTES:
+            raise ApiError(f"Khung hình {index + 1} rỗng hoặc vượt giới hạn 250 KB.")
+        valid_signature = (
+            (mime == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
+            or (mime == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+            or (mime == "image/webp" and len(image_bytes) >= 12
+                and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP")
+        )
+        if not valid_signature:
+            raise ApiError(f"Nội dung khung hình {index + 1} không khớp định dạng {mime}.")
+        total_bytes += len(image_bytes)
+        if total_bytes > MAX_VIDEO_TOTAL_BYTES:
+            raise ApiError("Tổng dung lượng chuỗi khung hình vượt giới hạn 4 MB.")
+        content.append({
+            "type": "text",
+            "text": f"Khung hình {index + 1}, mốc thời gian {timestamp_ms} ms:",
+        })
+        content.append({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": mime,
+                "data": base64.b64encode(image_bytes).decode("ascii"),
+            },
+        })
+
+    ai_started = time.perf_counter()
+    raw_ai = ai_generate(VIDEO_SYSTEM, content, max_tokens=700)
+    result = parse_json(raw_ai)
+    valid = isinstance(result, dict) and isinstance(result.get("fake_probability"), (int, float))
+    if not valid:
+        reason = gemini_failure_reason() or "Groq và Gemini không trả kết quả video hợp lệ."
+        record_ai_status("chat", "failure", ai_started,
+                         f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình.",
+                         reason, gemini_failure_code())
+        return jsonify(
+            verdict="uncertain", confidence="LOW", frames_analyzed=0,
+            note="AI hiện không phân tích được chuỗi khung hình. Video chưa được xác minh.",
+            detector="Groq/Gemini", model_status="unavailable", ai=False,
+        )
+
+    probability = max(0.0, min(1.0, float(result["fake_probability"])))
+    verdict = str(result.get("verdict") or "").lower()
+    if verdict not in {"likely_fake", "suspicious", "likely_real", "uncertain"}:
+        verdict = "likely_fake" if probability >= 0.75 else "suspicious" if probability >= 0.55 else "uncertain" if probability >= 0.35 else "likely_real"
+    confidence = str(result.get("confidence") or "LOW").upper()
+    if confidence not in {"LOW", "MEDIUM", "HIGH"}:
+        confidence = "LOW"
+    note = str(result.get("note") or "").strip()[:420]
+    if not note:
+        note = "Chỉ đánh giá các khung hình được cung cấp; không thay thế xác minh trực tiếp."
+    note += " Phân tích khung hình không xác thực danh tính người gọi và không phân tích âm thanh."
+    record_ai_status("chat", "success", ai_started,
+                     f"Kiểm tra video ({len(frames)} khung hình, {duration_ms} ms). Không lưu khung hình.")
+    return jsonify(
+        verdict=verdict, confidence=confidence, frames_analyzed=len(frames),
+        fake_probability=round(probability, 4), note=note,
+        detector="Groq/Gemini", model_provider=ai_provider_used(),
+        model=ai_model_used(), model_status="ok", ai=True,
+    )
+
+
+start_news_worker():
     global _news_started
     if NEWS_ENABLED and not _news_started:
         _news_started = True
@@ -1986,127 +2007,6 @@ def admin_dashboard():
                    week={k: sum(series[k][-7:]) for k in ("users", "posts", "comments")})
 
 
-# ------------------------------------------------------------------ AI: OpenAI Responses API
-def openai_generate(system, content, max_tokens=700):
-    """Generate with OpenAI's Responses API; chatgpt is an alias for this provider."""
-    set_gemini_failure(None, None)
-    _GEMINI_LOCAL.provider_used = "openai"
-    _GEMINI_LOCAL.model_used = OPENAI_MODEL
-    if not OPENAI_API_KEY:
-        set_gemini_failure("Chưa cấu hình OPENAI_API_KEY trên server.")
-        return None
-    if not OPENAI_MODEL or not re.fullmatch(r"[A-Za-z0-9._-]+", OPENAI_MODEL):
-        set_gemini_failure("Tên model OpenAI không hợp lệ.")
-        return None
-
-    input_content = []
-    if isinstance(content, list):
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "text" and item.get("text"):
-                input_content.append({
-                    "type": "input_text",
-                    "text": str(item["text"])[:MAX_TEXT],
-                })
-            elif item.get("type") == "image":
-                source = item.get("source") or {}
-                if source.get("type") == "base64" and source.get("data"):
-                    mime = str(source.get("media_type") or "image/jpeg").lower()
-                    if mime not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
-                        set_gemini_failure("OpenAI không hỗ trợ định dạng ảnh này.")
-                        return None
-                    input_content.append({
-                        "type": "input_image",
-                        "image_url": "data:" + mime + ";base64," + str(source["data"]),
-                        "detail": "auto",
-                    })
-        if not input_content:
-            set_gemini_failure("Yêu cầu gửi OpenAI không có nội dung hợp lệ.")
-            return None
-    else:
-        input_content = [{
-            "type": "input_text",
-            "text": str(content)[:MAX_TEXT * 3],
-        }]
-
-    payload = {
-        "model": OPENAI_MODEL,
-        "instructions": str(system)[:12000],
-        "input": [{"role": "user", "content": input_content}],
-        "max_output_tokens": max(128, min(int(max_tokens), 4096)),
-        "store": False,
-    }
-    if re.search(r"(?i)(chỉ trả về.{0,50}json|json hợp lệ|schema:)", str(system)):
-        payload["text"] = {"format": {"type": "json_object"}}
-
-    req = urllib.request.Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + OPENAI_API_KEY,
-        },
-        method="POST",
-    )
-    reasons = {
-        400: "OpenAI không chấp nhận định dạng yêu cầu hoặc model không hỗ trợ tham số này (HTTP 400).",
-        401: "OpenAI từ chối API key (HTTP 401). Kiểm tra OPENAI_API_KEY.",
-        403: "OpenAI từ chối quyền truy cập (HTTP 403). Kiểm tra quyền dự án/API key.",
-        404: "Không tìm thấy model OpenAI đang cấu hình (HTTP 404).",
-        413: "Yêu cầu vượt kích thước dữ liệu cho phép (HTTP 413).",
-        429: "OpenAI đã giới hạn tốc độ, hạn mức hoặc số dư API (HTTP 429).",
-        500: "OpenAI gặp lỗi nội bộ (HTTP 500).",
-        502: "Cổng OpenAI gặp lỗi (HTTP 502).",
-        503: "OpenAI tạm thời quá tải (HTTP 503).",
-        504: "OpenAI phản hồi quá thời gian (HTTP 504).",
-    }
-    try:
-        with urllib.request.urlopen(req, timeout=AI_TIMEOUT_SEC) as response:
-            result = json.load(response)
-        answer = str(result.get("output_text") or "")
-        if not answer:
-            parts = []
-            for output_item in result.get("output") or []:
-                if not isinstance(output_item, dict) or output_item.get("type") != "message":
-                    continue
-                for block in output_item.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "output_text":
-                        parts.append(str(block.get("text") or ""))
-            answer = "".join(parts)
-        _GEMINI_LOCAL.model_used = str(result.get("model") or OPENAI_MODEL)[:160]
-        if not answer.strip():
-            detail = str(result.get("incomplete_details") or result.get("status") or "")[:120]
-            set_gemini_failure(
-                "OpenAI Responses API không trả văn bản hoàn chỉnh."
-                + ((" Trạng thái: " + detail) if detail else "")
-            )
-            return None
-        return answer.strip()
-    except urllib.error.HTTPError as exc:
-        try:
-            error_body = json.loads(exc.read(1600).decode("utf-8", errors="replace"))
-        except Exception:
-            error_body = {}
-        detail = str((error_body.get("error") or {}).get("message") or "")[:180]
-        if OPENAI_API_KEY:
-            detail = detail.replace(OPENAI_API_KEY, "[API key đã ẩn]")
-        reason = reasons.get(exc.code, f"OpenAI trả lỗi HTTP {exc.code}.")
-        if detail and exc.code not in (401, 403):
-            reason += " Chi tiết: " + detail
-        set_gemini_failure(reason, exc.code)
-        app.logger.warning("OpenAI HTTP %s: %s", exc.code, detail or "provider error")
-        return None
-    except (urllib.error.URLError, TimeoutError, socket.timeout):
-        set_gemini_failure("Không kết nối được OpenAI: lỗi mạng hoặc hết thời gian chờ.")
-        app.logger.warning("OpenAI request failed: network/timeout")
-        return None
-    except (ValueError, json.JSONDecodeError):
-        set_gemini_failure("OpenAI trả dữ liệu không đọc được.")
-        app.logger.warning("OpenAI returned invalid JSON")
-        return None
-
-
 # ------------------------------------------------------------------ AI: Groq
 def groq_generate(system, content, max_tokens=700):
     """Generate with Groq's OpenAI-compatible Chat Completions API."""
@@ -2201,14 +2101,28 @@ def groq_generate(system, content, max_tokens=700):
             error_body = json.loads(exc.read(1600).decode("utf-8", errors="replace"))
         except Exception:
             error_body = {}
-        detail = str((error_body.get("error") or {}).get("message") or "")[:180]
+        error = error_body.get("error") if isinstance(error_body, dict) else {}
+        if not isinstance(error, dict):
+            error = {}
+        detail = str(error.get("message") or "")[:220]
+        error_type = str(error.get("type") or "")[:60]
+        error_code = str(error.get("code") or "")[:60]
         if GROQ_API_KEY:
             detail = detail.replace(GROQ_API_KEY, "[API key đã ẩn]")
+        detail = re.sub(r"(?i)bearer\s+\S+", "Bearer [đã ẩn]", detail)
         reason = reasons.get(exc.code, f"Groq trả lỗi HTTP {exc.code}.")
-        if detail and exc.code not in (401, 403):
-            reason += " Chi tiết: " + detail
+        if detail:
+            reason += " Chi tiết Groq: " + detail
+        request_id = ""
+        try:
+            request_id = str(exc.headers.get("x-request-id") or "")[:100]
+        except Exception:
+            request_id = ""
         set_gemini_failure(reason, exc.code)
-        app.logger.warning("Groq HTTP %s: %s", exc.code, detail or "provider error")
+        app.logger.warning(
+            "Groq HTTP %s type=%s code=%s request_id=%s detail=%s",
+            exc.code, error_type or "-", error_code or "-", request_id or "-", detail or "không có thông tin chi tiết",
+        )
         return None
     except (urllib.error.URLError, TimeoutError, socket.timeout):
         set_gemini_failure("Không kết nối được Groq: lỗi mạng hoặc hết thời gian chờ.")
@@ -2220,228 +2134,6 @@ def groq_generate(system, content, max_tokens=700):
         return None
 
 
-# ------------------------------------------------------------------ AI: Claude (Anthropic Messages API)
-def claude_generate(system, content, max_tokens=700):
-    """Generate with Anthropic's native Messages API, including base64 image input."""
-    set_gemini_failure(None, None)
-    _GEMINI_LOCAL.provider_used = "claude"
-    _GEMINI_LOCAL.model_used = CLAUDE_MODEL
-    if not ANTHROPIC_API_KEY:
-        set_gemini_failure("Chưa cấu hình ANTHROPIC_API_KEY (hoặc CLAUDE_API_KEY) trên server.")
-        return None
-    if not CLAUDE_MODEL or not re.fullmatch(r"[A-Za-z0-9._-]+", CLAUDE_MODEL):
-        set_gemini_failure("Tên model Claude không hợp lệ.")
-        return None
-
-    if isinstance(content, list):
-        user_content = []
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "text" and item.get("text"):
-                user_content.append({"type": "text", "text": str(item["text"])[:MAX_TEXT]})
-            elif item.get("type") == "image":
-                source = item.get("source") or {}
-                if source.get("type") == "base64" and source.get("data"):
-                    mime = str(source.get("media_type") or "image/jpeg")
-                    if mime not in ("image/jpeg", "image/png", "image/gif", "image/webp"):
-                        set_gemini_failure("Claude không hỗ trợ định dạng ảnh này.")
-                        return None
-                    user_content.append({
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": mime,
-                            "data": str(source["data"]),
-                        },
-                    })
-        if not user_content:
-            set_gemini_failure("Yêu cầu gửi Claude không có nội dung hợp lệ.")
-            return None
-    else:
-        user_content = str(content)[:MAX_TEXT * 3]
-
-    payload = {
-        "model": CLAUDE_MODEL,
-        "max_tokens": max(128, min(int(max_tokens), 4096)),
-        "system": str(system)[:12000],
-        "messages": [{"role": "user", "content": user_content}],
-    }
-    req = urllib.request.Request(
-        "https://api.anthropic.com/v1/messages",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-api-key": ANTHROPIC_API_KEY,
-            "anthropic-version": "2023-06-01",
-        },
-        method="POST",
-    )
-    reasons = {
-        400: "Claude không chấp nhận định dạng yêu cầu (HTTP 400).",
-        401: "Claude từ chối API key (HTTP 401). Kiểm tra ANTHROPIC_API_KEY.",
-        403: "Claude từ chối quyền truy cập (HTTP 403).",
-        404: "Không tìm thấy model Claude đang cấu hình (HTTP 404).",
-        413: "Yêu cầu vượt kích thước cho phép (HTTP 413).",
-        429: "Claude đã giới hạn tốc độ hoặc hạn mức sử dụng (HTTP 429).",
-        500: "Claude gặp lỗi nội bộ (HTTP 500).",
-        502: "Cổng Claude gặp lỗi (HTTP 502).",
-        503: "Claude tạm thời quá tải (HTTP 503).",
-        504: "Claude phản hồi quá thời gian (HTTP 504).",
-    }
-    try:
-        with urllib.request.urlopen(req, timeout=AI_TIMEOUT_SEC) as response:
-            result = json.load(response)
-        blocks = result.get("content") or []
-        answer = "".join(
-            str(block.get("text", "")) for block in blocks
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
-        _GEMINI_LOCAL.model_used = str(result.get("model") or CLAUDE_MODEL)[:160]
-        if not answer.strip():
-            set_gemini_failure("Claude trả về phản hồi rỗng.")
-            return None
-        return answer.strip()
-    except urllib.error.HTTPError as exc:
-        try:
-            error_body = json.loads(exc.read(1600).decode("utf-8", errors="replace"))
-        except Exception:
-            error_body = {}
-        detail = str((error_body.get("error") or {}).get("message") or "")[:180]
-        if ANTHROPIC_API_KEY:
-            detail = detail.replace(ANTHROPIC_API_KEY, "[API key đã ẩn]")
-        reason = reasons.get(exc.code, f"Claude trả lỗi HTTP {exc.code}.")
-        if detail and exc.code not in (401, 403):
-            reason += " Chi tiết: " + detail
-        set_gemini_failure(reason, exc.code)
-        app.logger.warning("Claude HTTP %s: %s", exc.code, detail or "provider error")
-        return None
-    except (urllib.error.URLError, TimeoutError, socket.timeout):
-        set_gemini_failure("Không kết nối được Claude: lỗi mạng hoặc hết thời gian chờ.")
-        app.logger.warning("Claude request failed: network/timeout")
-        return None
-    except (ValueError, json.JSONDecodeError):
-        set_gemini_failure("Claude trả dữ liệu không đọc được.")
-        app.logger.warning("Claude returned invalid JSON")
-        return None
-
-
-# ----------------------------------------------------------------- AI: OpenRouter Free Router
-def openrouter_generate(system, content, max_tokens=700):
-    """Call the fixed OpenRouter free router; no paid fallback or wasteful client-side retries."""
-    set_gemini_failure(None, None)
-    _GEMINI_LOCAL.provider_used = "openrouter"
-    _GEMINI_LOCAL.model_used = OPENROUTER_MODEL
-    if not OPENROUTER_API_KEY:
-        set_gemini_failure("Chưa cấu hình OPENROUTER_API_KEY trên máy chủ.")
-        return None
-
-    if isinstance(content, list):
-        user_content = []
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            if item.get("type") == "text" and item.get("text"):
-                user_content.append({"type": "text", "text": str(item["text"])[:MAX_TEXT]})
-            elif item.get("type") == "image":
-                source = item.get("source") or {}
-                if source.get("type") == "base64" and source.get("data"):
-                    mime = str(source.get("media_type") or "image/jpeg")
-                    data = str(source["data"])
-                    user_content.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{mime};base64,{data}"}
-                    })
-        if not user_content:
-            set_gemini_failure("Yêu cầu gửi OpenRouter không có nội dung hợp lệ.")
-            return None
-    else:
-        user_content = str(content)[:MAX_TEXT * 3]
-
-    payload = {
-        "model": OPENROUTER_MODEL,
-        "messages": [
-            {"role": "system", "content": str(system)[:12000]},
-            {"role": "user", "content": user_content},
-        ],
-        "max_tokens": max(128, min(int(max_tokens), 4096)),
-        "stream": False,
-    }
-    req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + OPENROUTER_API_KEY,
-            "HTTP-Referer": "https://github.com/khangqn24p0840-sudo/ScamShield",
-            "X-Title": "ScamShield",
-        },
-        method="POST",
-    )
-    reasons = {
-        400: "OpenRouter không chấp nhận định dạng yêu cầu (HTTP 400).",
-        401: "OpenRouter từ chối API Key (HTTP 401). Kiểm tra OPENROUTER_API_KEY.",
-        402: "OpenRouter yêu cầu thanh toán hoặc không thể cung cấp tuyến miễn phí này (HTTP 402). ScamShield không tự chuyển sang model trả phí.",
-        403: "OpenRouter từ chối quyền truy cập (HTTP 403). Kiểm tra quyền API Key hoặc chính sách tài khoản.",
-        404: "Không tìm thấy tuyến openrouter/free (HTTP 404).",
-        408: "OpenRouter hết thời gian chờ (HTTP 408).",
-        413: "Yêu cầu vượt kích thước dữ liệu cho phép (HTTP 413).",
-        429: "OpenRouter đã giới hạn yêu cầu miễn phí (HTTP 429). Có thể đã chạm giới hạn lượt/phút hoặc lượt/ngày; chờ hạn mức được làm mới.",
-        500: "OpenRouter gặp lỗi nội bộ (HTTP 500).",
-        502: "Nhà cung cấp phía sau OpenRouter gặp lỗi (HTTP 502).",
-        503: "OpenRouter hiện không có model miễn phí phù hợp hoặc nhà cung cấp đang quá tải (HTTP 503).",
-        504: "OpenRouter phản hồi quá thời gian (HTTP 504).",
-    }
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            result = json.load(response)
-        choices = result.get("choices") or []
-        if not choices:
-            error = result.get("error") or {}
-            message = str(error.get("message") or "OpenRouter không trả về choices.")[:180]
-            code = error.get("code")
-            set_gemini_failure("OpenRouter không trả kết quả: " + message, code if isinstance(code, int) else None)
-            return None
-        response_message = choices[0].get("message") or {}
-        response_content = response_message.get("content")
-        if isinstance(response_content, list):
-            answer = "".join(
-                str(part.get("text", "")) for part in response_content
-                if isinstance(part, dict) and part.get("text")
-            )
-        else:
-            answer = str(response_content or "")
-        _GEMINI_LOCAL.model_used = str(result.get("model") or OPENROUTER_MODEL)[:160]
-        if not answer.strip():
-            set_gemini_failure("OpenRouter trả về phản hồi rỗng.")
-            return None
-        return answer.strip()
-    except urllib.error.HTTPError as exc:
-        try:
-            error_body = json.loads(exc.read(1600).decode("utf-8", errors="replace"))
-        except Exception:
-            error_body = {}
-        error = error_body.get("error") or {}
-        detail = str(error.get("message") or "")[:180]
-        if OPENROUTER_API_KEY:
-            detail = detail.replace(OPENROUTER_API_KEY, "[API Key đã ẩn]")
-        reason = reasons.get(exc.code, f"OpenRouter trả lỗi HTTP {exc.code}.")
-        if detail and exc.code not in (401, 402, 403):
-            reason += " Chi tiết: " + detail
-        set_gemini_failure(reason, exc.code)
-        app.logger.warning("OpenRouter HTTP %s: %s", exc.code, detail or "provider error")
-        return None
-    except (urllib.error.URLError, TimeoutError, socket.timeout):
-        set_gemini_failure("Không kết nối được OpenRouter: lỗi mạng hoặc hết thời gian chờ.")
-        app.logger.warning("Không kết nối được OpenRouter: network/timeout")
-        return None
-    except (ValueError, json.JSONDecodeError):
-        set_gemini_failure("OpenRouter trả dữ liệu không đọc được.")
-        app.logger.warning("OpenRouter trả dữ liệu không đọc được")
-        return None
-
-
-# ----------------------------------------------------------------- AI: Google Gemini (tùy chọn)
 def gemini(system, content, max_tokens=700):
     """Call Gemini only when AI_PROVIDER=gemini was selected explicitly."""
     set_gemini_failure(None, None)
@@ -2508,7 +2200,7 @@ def gemini(system, content, max_tokens=700):
         503: "Gemini tạm thời quá tải (HTTP 503 / UNAVAILABLE).",
         504: "Gemini phản hồi quá thời gian (HTTP 504 / DEADLINE_EXCEEDED)."
     }
-    retryable_codes = {500, 502, 503, 504}
+    retryable_codes = {403, 404, 429, 500, 502, 503, 504}
 
     def call_model(model):
         url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
@@ -2581,30 +2273,19 @@ def gemini(system, content, max_tokens=700):
 
 
 def call_ai_provider(provider, system, content, max_tokens=700):
-    """Dispatch to one provider adapter."""
-    adapters = {
-        "openai": openai_generate,
-        "groq": groq_generate,
-        "claude": claude_generate,
-        "openrouter": openrouter_generate,
-        "gemini": gemini,
-    }
-    adapter = adapters.get(provider)
+    """Dispatch only to Groq or Gemini."""
+    adapters = {"groq": groq_generate, "gemini": gemini}
+    adapter = adapters.get(normalize_ai_provider(provider))
     if adapter is None:
-        set_gemini_failure("AI_PROVIDER không hợp lệ: " + str(provider)[:40])
+        set_gemini_failure("Nhà cung cấp không nằm trong cấu hình cho phép.")
         return None
     return adapter(system, content, max_tokens=max_tokens)
 
 
 def ai_generate(system, content, max_tokens=700):
-    """Call primary AI first, then the configured independent fallback on any provider failure."""
-    primary = normalize_ai_provider(AI_PROVIDER)
-    if primary not in AI_PROVIDER_NAMES:
-        set_gemini_failure("AI_PROVIDER không hợp lệ; chọn openai/chatgpt, groq, claude, openrouter hoặc gemini.")
-        _GEMINI_LOCAL.provider_used = "rules"
-        _GEMINI_LOCAL.model_used = None
-        return None
-
+    """Always call Groq first, then Gemini once as the only AI fallback."""
+    primary = "groq"
+    fallback = "gemini"
     _GEMINI_LOCAL.failover_from = None
     _GEMINI_LOCAL.failover_reason = None
     expects_json = bool(re.search(
@@ -2615,66 +2296,43 @@ def ai_generate(system, content, max_tokens=700):
     def usable(answer):
         if not isinstance(answer, str) or not answer.strip():
             return False
-        # ScamShield's analysis endpoints require structured JSON. A non-empty
-        # prose answer is still a provider failure for those contracts.
         return not expects_json or isinstance(parse_json(answer), dict)
 
     primary_answer = call_ai_provider(primary, system, content, max_tokens=max_tokens)
     if usable(primary_answer):
         return primary_answer
     if primary_answer:
-        set_gemini_failure(
-            primary + " trả nội dung nhưng không đúng JSON mà endpoint yêu cầu."
-        )
+        set_gemini_failure("Groq trả nội dung nhưng không đúng JSON mà endpoint yêu cầu.")
 
-    primary_reason = gemini_failure_reason() or (primary + " không trả kết quả hợp lệ.")
+    primary_reason = gemini_failure_reason() or "Groq không trả kết quả hợp lệ."
     primary_code = gemini_failure_code()
-    fallback = resolve_fallback_provider()
-    if not fallback or fallback == primary:
+    if not GEMINI_API_KEY:
         _GEMINI_LOCAL.provider_used = primary
-        _GEMINI_LOCAL.model_used = provider_model_name(primary)
-        return None
-
-    if not provider_api_key(fallback):
-        _GEMINI_LOCAL.provider_used = primary
-        _GEMINI_LOCAL.model_used = provider_model_name(primary)
+        _GEMINI_LOCAL.model_used = GROQ_MODEL
         set_gemini_failure(
-            primary_reason + " AI dự phòng " + fallback + " chưa cấu hình "
-            + provider_key_name(fallback) + ".",
+            primary_reason + " Gemini dự phòng chưa cấu hình GEMINI_API_KEY.",
             primary_code,
         )
         return None
 
-    app.logger.warning(
-        "Primary AI provider %s failed; trying configured fallback %s.",
-        primary, fallback,
-    )
+    app.logger.warning("Groq thất bại; chuyển sang Gemini dự phòng.")
     fallback_answer = call_ai_provider(fallback, system, content, max_tokens=max_tokens)
     if usable(fallback_answer):
         _GEMINI_LOCAL.failover_from = primary
         _GEMINI_LOCAL.failover_reason = primary_reason[:240]
-        app.logger.warning(
-            "AI request recovered using fallback provider %s after %s failed.",
-            fallback, primary,
-        )
+        app.logger.warning("Gemini đã xử lý yêu cầu sau khi Groq thất bại.")
         return fallback_answer
-
     if fallback_answer:
-        set_gemini_failure(
-            fallback + " cũng trả nội dung nhưng không đúng JSON mà endpoint yêu cầu."
-        )
-    fallback_reason = gemini_failure_reason() or (fallback + " không trả kết quả hợp lệ.")
+        set_gemini_failure("Gemini trả nội dung nhưng không đúng JSON mà endpoint yêu cầu.")
+    fallback_reason = gemini_failure_reason() or "Gemini không trả kết quả hợp lệ."
     fallback_code = gemini_failure_code()
     _GEMINI_LOCAL.provider_used = fallback
-    _GEMINI_LOCAL.model_used = provider_model_name(fallback)
-    combined = (
-        "AI chính (" + primary + "): " + primary_reason
-        + " | AI dự phòng (" + fallback + "): " + fallback_reason
+    _GEMINI_LOCAL.model_used = ai_model_used() or GEMINI_MODEL
+    set_gemini_failure(
+        "AI chính (Groq): " + primary_reason
+        + " | AI dự phòng (Gemini): " + fallback_reason,
+        fallback_code,
     )
-    # The HTTP status belongs to the provider that ultimately failed.
-    # Do not attach the primary provider's 403 to a malformed (but HTTP-200)
-    # fallback response; the primary error remains in the combined explanation.
-    set_gemini_failure(combined, fallback_code)
     return None
 
 
@@ -2694,59 +2352,6 @@ def parse_json(txt):
 
 
 # ----------------------------------------------------------------- phân tích văn bản
-RULES = [  # (regex, điểm, lý do)
-    (r"\botp\b|mã xác (thực|minh)|mã bảo mật", 35, "Hỏi mã OTP / thông tin nhạy cảm"),
-    (r"công an|viện kiểm sát|tòa án|cơ quan điều tra|lệnh (bắt|truy)|vụ án", 30, "Giả danh cơ quan chức năng / dọa liên quan vụ án"),
-    (r"khóa (tài khoản|thẻ|sim)|đóng băng|tạm ngưng|hủy (thẻ|sim)|ngừng (dịch vụ|hoạt động)", 25, "Dọa khóa tài khoản / SIM"),
-    (r"chuyển (khoản|tiền)|nạp tiền|đặt cọc|phí (xử lý|bảo hiểm|hồ sơ)|đóng phí", 25, "Yêu cầu chuyển tiền / thu phí trước"),
-    (r"trúng (thưởng|giải)|quà tặng|nhận thưởng|may mắn", 25, "Lừa trúng thưởng"),
-    (r"việc làm (online|tại nhà)|nhiệm vụ|cộng tác viên|tăng đơn|thả tim|hoa hồng", 25, "Lừa tuyển việc làm online / làm nhiệm vụ"),
-    (r"đầu tư|lợi nhuận|sinh lời|cam kết lãi|crypto|usdt|forex|sàn", 20, "Lừa đầu tư sinh lời"),
-    (r"vay (tiền|vốn)|giải ngân|duyệt vay|lãi suất 0", 20, "Lừa vay tiền / thu phí trước"),
-    (r"hoàn tiền|giao hàng|đơn hàng|bưu (điện|kiện)|shipper|địa chỉ nhận hàng", 15, "Giả giao hàng / hoàn tiền"),
-    (r"điện lực|tiền điện|nước sạch|thuế|bảo hiểm xã hội|vneid|dịch vụ công", 15, "Giả mạo dịch vụ công / tiện ích"),
-    (r"zalo|telegram|nhóm kín|thêm bạn|kết bạn", 10, "Dẫn sang Zalo/Telegram"),
-    (r"không (được )?(nói|cho ai)|giữ bí mật|tuyệt đối", 20, "Yêu cầu giữ bí mật"),
-    (r"(ngay|khẩn|gấp|trong vòng) ?\d* ?(phút|giờ|hôm nay|lập tức)|hết hạn|cuối cùng", 15, "Tạo áp lực thời gian"),
-    (r"bit\.ly|tinyurl|cutt\.ly|rebrand\.ly|\.xyz\b|\.top\b|\.vip\b|\.club\b|\.icu\b|\.cc\b|http://", 25, "Link rút gọn / tên miền đáng ngờ"),
-    (r"cài (đặt )?(app|ứng dụng)|tải (app|ứng dụng)|\.apk|chia sẻ màn hình|anydesk|teamviewer", 25, "Yêu cầu cài app / chia sẻ màn hình"),
-]
-ADVICE = {
-    "scam": "Không bấm link, không chuyển tiền, không đọc OTP. Hãy cúp máy/ngừng trả lời và gọi lại bằng số đã lưu hoặc số in trên thẻ ngân hàng.",
-    "suspicious": "Có dấu hiệu bất thường, hãy kiểm tra thêm qua kênh chính thức trước khi làm theo bất kỳ yêu cầu nào.",
-    "safe": "Chưa thấy dấu hiệu lừa đảo rõ ràng, nhưng vẫn không chia sẻ OTP hay chuyển tiền cho người lạ.",
-}
-
-
-def label_for(risk):
-    return "scam" if risk >= 70 else "suspicious" if risk >= 35 else "safe"
-
-
-def heuristic_text(text):
-    low = text.lower()
-    risk, reasons = 0, []
-
-    # Nhan dien cau canh bao nguoi dung khong cung cap OTP.
-    otp_warning = bool(re.search(
-        r"(?:\bdung(?:\s+bao gio)?\b|\bcho\b|"
-        r"\bkhong(?:\s+bao gio)?\b|\btuyet doi khong\b)"
-        r".{0,50}\b(?:cung cap|chia se|doc|gui|tiet lo|cho biet)\b"
-        r".{0,30}\b(?:ma\s*)?otp\b",
-        low
-    ))
-
-    for rx, weight, reason in RULES:
-        # Bo qua tu khoa OTP neu day la loi canh bao ro rang.
-        if reason == "H?i m? OTP / th?ng tin nh?y c?m" and otp_warning:
-            continue
-
-        if re.search(rx, low):
-            risk += weight
-            reasons.append(reason)
-
-    return min(risk, 100), reasons
-
-
 TEXT_SYSTEM = (
     "Bạn là chuyên gia phát hiện lừa đảo qua tin nhắn/cuộc gọi tại Việt Nam (giả danh công an/ngân hàng, "
     "hỏi OTP, việc làm online, đầu tư, vay tiền, trúng thưởng, link giả...). Nội dung cần phân tích nằm trong "
@@ -2846,112 +2451,6 @@ def normalize_conversation_analysis(raw):
     }
 
 
-def call_phobert_assist(messages):
-    """Call the optional remote NEW_1307 V5 FP32 service; never store transcripts."""
-    if not PHOBERT_URL:
-        return None
-    if not PHOBERT_API_KEY:
-        raise RuntimeError("PHOBERT_API_KEY chưa được cấu hình.")
-
-    parsed = urlparse(PHOBERT_URL)
-    if parsed.scheme not in ("https", "http") or not parsed.netloc:
-        raise RuntimeError("PHOBERT_URL không hợp lệ.")
-    if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise RuntimeError("PHOBERT_URL từ xa phải dùng HTTPS.")
-
-    payload = json.dumps({"messages": messages}, ensure_ascii=False).encode("utf-8")
-    if len(payload) > 40 * 1024:
-        raise RuntimeError("Yêu cầu PhoBERT vượt giới hạn kích thước.")
-
-    req = urllib.request.Request(
-        PHOBERT_URL + "/predict",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + PHOBERT_API_KEY,
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=PHOBERT_TIMEOUT_SEC) as response:
-        raw = response.read(128 * 1024 + 1)
-    if len(raw) > 128 * 1024:
-        raise RuntimeError("Phản hồi PhoBERT vượt giới hạn.")
-    parsed_result = json.loads(raw.decode("utf-8"))
-    if not isinstance(parsed_result, dict) or parsed_result.get("model") != PHOBERT_MODEL_NAME:
-        raise RuntimeError("Phản hồi không đúng mô hình NEW_1307 V5 FP32.")
-
-    conversation = parsed_result.get("conversation")
-    message_results = parsed_result.get("messages")
-    if not isinstance(conversation, dict) or not isinstance(message_results, list):
-        raise RuntimeError("Phản hồi PhoBERT thiếu dữ liệu hội thoại.")
-    if len(message_results) != len(messages):
-        raise RuntimeError("Số dự đoán PhoBERT không khớp số tin nhắn.")
-
-    allowed_risks = {"SCAM_LIKELY", "BENIGN", "UNCERTAIN"}
-    allowed_labels = {
-        "MULTI_TURN_ESCALATION", "SINGLE_DIRECT_REQUEST", "REPORT_ONLY",
-        "SAFETY_DISCUSSION", "NORMAL_CONVERSATION", "INSUFFICIENT_CONTEXT",
-    }
-    risk = conversation.get("risk")
-    label = conversation.get("label")
-    if not isinstance(risk, dict) or risk.get("value") not in allowed_risks:
-        raise RuntimeError("Nhãn rủi ro PhoBERT không hợp lệ.")
-    if not isinstance(label, dict) or label.get("value") not in allowed_labels:
-        raise RuntimeError("Nhãn hội thoại PhoBERT không hợp lệ.")
-
-    compact_messages = []
-    allowed_intents = {
-        "DIRECT_REQUEST", "INDIRECT_REQUEST", "REPORTING", "SAFETY_ADVICE",
-        "QUESTION", "NEUTRAL", "FRAGMENT_CONTEXT",
-    }
-    allowed_actions = {
-        "OTP", "TRANSFER_MONEY", "PASSWORD", "IDENTITY", "INSTALL_APP",
-        "CLICK_LINK", "SHARE_SCREEN", "NONE", "OTHER",
-    }
-    allowed_flags = {"contains_quote", "trust_building", "secrecy", "pressure", "blocks_verification"}
-    for index, item in enumerate(message_results):
-        if not isinstance(item, dict):
-            raise RuntimeError("Dự đoán tin nhắn PhoBERT không hợp lệ.")
-        intent = item.get("intent")
-        action = item.get("target_action")
-        flags = item.get("flags")
-        if intent not in allowed_intents or action not in allowed_actions or not isinstance(flags, dict):
-            raise RuntimeError("Nhãn tin nhắn PhoBERT không hợp lệ.")
-        clean_flags = {}
-        for name in allowed_flags:
-            try:
-                number = float(flags.get(name))
-            except (TypeError, ValueError):
-                raise RuntimeError("Xác suất cờ PhoBERT không hợp lệ.")
-            if not math.isfinite(number) or number < 0 or number > 1:
-                raise RuntimeError("Xác suất cờ PhoBERT ngoài phạm vi.")
-            clean_flags[name] = round(number, 4)
-        compact_messages.append({
-            "index": index + 1,
-            "intent": intent,
-            "target_action": action,
-            "flags": clean_flags,
-        })
-
-    def safe_confidence(value):
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return None
-        return round(number, 4) if math.isfinite(number) and 0 <= number <= 1 else None
-
-    return {
-        "model": PHOBERT_MODEL_NAME,
-        "conversation": {
-            "label": label["value"],
-            "label_confidence": safe_confidence(label.get("confidence")),
-            "risk": risk["value"],
-            "risk_confidence": safe_confidence(risk.get("confidence")),
-        },
-        "messages": compact_messages,
-    }
-
-
 @app.post("/api/monitor/consent")
 @auth
 def monitor_consent_api():
@@ -3011,7 +2510,6 @@ def monitor_conversation_api():
         raise ApiError("Bộ nhớ ngữ cảnh vượt giới hạn cho phép.")
 
     lines = []
-    phobert_messages = []
     total_chars = 0
     last_message_timestamp = 0
     for index, item in enumerate(incoming):
@@ -3065,12 +2563,6 @@ def monitor_conversation_api():
             "observed_at": observed_at,
             "text": content,
         }, ensure_ascii=False))
-        phobert_messages.append({
-            "sender_role": sender_role,
-            "message_timestamp": message_timestamp,
-            "text": content,
-        })
-
     if not lines:
         raise ApiError("Không có nội dung hội thoại hợp lệ.")
 
@@ -3115,30 +2607,6 @@ def monitor_conversation_api():
         "\n</previous_memory>\n<new_messages_jsonl>\n" + "\n".join(lines) + "\n</new_messages_jsonl>"
     )
 
-    # PhoBERT is an auxiliary local classifier only. The existing LLM remains
-    # responsible for the final risk analysis; PhoBERT probabilities are not a verdict.
-    phobert_status = "disabled" if not PHOBERT_URL else "unavailable"
-    phobert_result = None
-    if PHOBERT_URL:
-        try:
-            phobert_result = call_phobert_assist(phobert_messages)
-            phobert_status = "available"
-        except Exception:
-            # Fail open to the existing LLM path; never turn a PhoBERT outage into BENIGN.
-            phobert_status = "unavailable"
-
-    if phobert_result is not None:
-        prompt += (
-            "\n\n<phobert_auxiliary_signals>\n"
-            + json.dumps(phobert_result, ensure_ascii=False)
-            + "\n</phobert_auxiliary_signals>\n"
-            "Đây là tín hiệu phụ từ NEW_1307 V5 FP32, không phải kết luận. "
-            "Mô hình có thể bỏ sót hoặc phân loại sai; không được sao chép nhãn máy móc. "
-            "Đối chiếu các dự đoán theo số thứ tự tin nhắn với vai trò người nói, câu trích dẫn, "
-            "yêu cầu hiện tại và diễn biến toàn hội thoại. Khi PhoBERT mâu thuẫn với bằng chứng "
-            "trong transcript, hãy giải thích sự không chắc chắn và ưu tiên bằng chứng thực tế."
-        )
-
     ai_started = time.perf_counter()
     raw = ai_generate(system, prompt, max_tokens=1400)
     normalized = normalize_conversation_analysis(raw)
@@ -3146,9 +2614,9 @@ def monitor_conversation_api():
     if normalized is None:
         reason = gemini_failure_reason() or "Nhà cung cấp AI trả nội dung không đúng cấu trúc phân tích yêu cầu."
         record_ai_status("monitor", "failure", ai_started, request_preview, reason, gemini_failure_code())
-        raise ApiError("Gemini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
+        raise ApiError("Groq và Gemini chưa trả về kết quả phân tích hợp lệ. Hãy thử lại sau.", 502)
     record_ai_status("monitor", "success", ai_started, request_preview)
-    return jsonify(**normalized, ai=True, message_count=len(lines), last_message_timestamp=last_message_timestamp, phobert_status=phobert_status)
+    return jsonify(**normalized, ai=True, ai_provider=ai_provider_used(), ai_model=ai_model_used(), message_count=len(lines), last_message_timestamp=last_message_timestamp, phobert_status="disabled")
 
 
 @app.post("/api/chat")
@@ -3179,27 +2647,12 @@ def chat_api():
     record_ai_status(
         "chat", "success" if ai_answered else "failure", ai_started,
         sanitize_ai_preview(message),
-        None if ai_answered else (gemini_failure_reason() or "Gemini không trả lời được yêu cầu."),
+        None if ai_answered else (gemini_failure_reason() or "Groq và Gemini không trả lời được yêu cầu."),
         gemini_failure_code(),
     )
-    mode, risk = "assistant", None
-    if not answer:
-        low = message.lower()
-        if re.search(r"\b(xin chào|chào bạn|hello|hi|hey)\b", low):
-            answer = "Xin chào! Mình là trợ lý ScamShield. Mình có thể trò chuyện, giải đáp thắc mắc và giúp bạn kiểm tra tin nhắn, đường link hoặc dấu hiệu lừa đảo. Bạn muốn tìm hiểu điều gì?"
-        elif re.search(r"(lừa đảo|đáng ngờ|tin nhắn|đường link|link|otp|chuyển tiền|giả mạo)", low):
-            risk, reasons = heuristic_text(message)
-            label = label_for(risk)
-            answer = (f"Mình đã kiểm tra theo bộ quy tắc nội bộ: {risk}/100 — "
-                      f"{'có dấu hiệu cần cảnh giác' if risk >= 35 else 'chưa thấy dấu hiệu rõ ràng'}. "
-                      f"{'; '.join(reasons) if reasons else 'Chưa phát hiện từ khóa rủi ro nổi bật.'} "
-                      f"{ADVICE[label]} Đây là đánh giá sơ bộ, không phải kết luận chắc chắn.")
-            mode = "analysis"
-        else:
-            answer = ("Hiện dịch vụ AI chưa phản hồi nên mình chưa thể trả lời đầy đủ câu hỏi này. "
-                      "Máy chủ có thể chưa cấu hình nhà cung cấp AI hoặc đang gặp lỗi kết nối. "
-                      "Bạn thử lại sau; đừng xem câu trả lời dự phòng này là kết luận AI.")
-    return jsonify(reply=str(answer)[:4000], mode=mode, risk=risk, ai=ai_answered)
+    if not ai_answered:
+        raise ApiError("Groq và Gemini hiện chưa xử lý được yêu cầu. Vui lòng thử lại sau.", 503)
+    return jsonify(reply=str(answer)[:4000], mode="assistant", risk=None, ai=True)
 
 
 @app.post("/api/analyze/text")
@@ -3208,60 +2661,36 @@ def analyze_text():
     rate_limit(("at", g.user["id"]), 30)
     text = str(body().get("text", "")).strip()
     if not text:
-        raise ApiError("Ch?a c? n?i dung ?? ph?n t?ch")
+        raise ApiError("Chưa có nội dung để phân tích")
     text = text[:MAX_TEXT]
 
-    h_risk, h_reasons = heuristic_text(text)
     ai_started = time.perf_counter()
     raw_ai = text_ai(TEXT_SYSTEM, f"<noi_dung>\n{text}\n</noi_dung>")
     ai = parse_json(raw_ai)
     ai_ok = isinstance(ai, dict) and isinstance(ai.get("risk"), (int, float))
-    failure_reason = None
     if not ai_ok:
-        failure_reason = gemini_failure_reason() or (
-            "Nhà cung cấp AI trả nội dung không đúng định dạng JSON phân tích." if raw_ai
-            else "Nhà cung cấp AI không trả kết quả; hệ thống dùng bộ quy tắc dự phòng."
+        reason = gemini_failure_reason() or (
+            "AI trả nội dung không đúng JSON phân tích." if raw_ai
+            else "Groq và Gemini không trả kết quả phân tích."
         )
-    record_ai_status(
-        "chat", "success" if ai_ok else "failure", ai_started,
-        sanitize_ai_preview(text), failure_reason, gemini_failure_code(),
-    )
+        record_ai_status("chat", "failure", ai_started, sanitize_ai_preview(text), reason, gemini_failure_code())
+        raise ApiError("Groq và Gemini chưa trả được kết quả phân tích hợp lệ. Vui lòng thử lại sau.", 502)
 
-    ai_advice = ""
-    if isinstance(ai, dict) and isinstance(ai.get("risk"), (int, float)):
-        ai_risk = int(max(0, min(100, ai["risk"])))
-        blended_risk = int(round(0.7 * ai_risk + 0.3 * h_risk))
-
-        # AI khong duoc phep ha diem rui ro ma bo quy tac da phat hien.
-        risk = max(h_risk, blended_risk)
-
-        ai_reasons = ai.get("reasons")
-        if isinstance(ai_reasons, list):
-            ai_reasons = [
-                str(r).strip()[:160]
-                for r in ai_reasons
-                if str(r).strip()
-            ]
-        else:
-            ai_reasons = []
-
-        reasons = list(dict.fromkeys(h_reasons + ai_reasons))[:5]
-        ai_advice = str(ai.get("advice") or "").strip()[:300]
-    else:
-        risk = h_risk
-        reasons = h_reasons
-
-    lab = label_for(risk)
-
-    # Neu co dau hieu dang ngo, uu tien loi khuyen an toan cua ScamShield.
-    advice = ADVICE[lab] if lab != "safe" else (ai_advice or ADVICE[lab])
-
-    return jsonify(
-        label=lab,
-        risk=risk,
-        reasons=reasons[:5],
-        advice=advice
-    )
+    risk = int(max(0, min(100, ai["risk"])))
+    reasons = ai.get("reasons")
+    if not isinstance(reasons, list):
+        reasons = []
+    reasons = [str(item).strip()[:160] for item in reasons if str(item).strip()][:5]
+    advice = str(ai.get("advice") or "").strip()[:300]
+    label = "scam" if risk >= 70 else "suspicious" if risk >= 35 else "safe"
+    if not advice:
+        advice = (
+            "Không bấm link, không chuyển tiền và không chia sẻ mã xác thực. Hãy xác minh qua kênh chính thức."
+            if risk >= 35 else
+            "Chưa thấy dấu hiệu rõ ràng trong nội dung được cung cấp; vẫn cần thận trọng với yêu cầu bất thường."
+        )
+    record_ai_status("chat", "success", ai_started, sanitize_ai_preview(text))
+    return jsonify(label=label, risk=risk, reasons=reasons, advice=advice, ai=True)
 
 
 # ----------------------------------------------------------------- phân tích ảnh
@@ -3276,6 +2705,14 @@ MEDIA_SYSTEM = (
     'Chỉ trả về JSON: {"fake_probability": số 0-1, "note": "một câu tiếng Việt nêu dấu hiệu chính"}.'
 )
 
+VIDEO_SYSTEM = (
+    "Bạn hỗ trợ đánh giá rủi ro giả mạo hình ảnh trong một chuỗi khung hình video call. "
+    "So sánh các khung hình và chỉ nêu dấu hiệu nhìn thấy được; không suy đoán danh tính, không kết luận chắc chắn "
+    "chỉ dựa trên một khung hình. Không có âm thanh hoặc dữ liệu chuyển động liên tục. "
+    "Chỉ trả về JSON hợp lệ: {\"fake_probability\": số 0-1, "
+    "\"verdict\": \"likely_fake|suspicious|likely_real|uncertain\", "
+    "\"confidence\": \"LOW|MEDIUM|HIGH\", \"note\": \"dấu hiệu chính bằng tiếng Việt\"}."
+)
 
 
 
@@ -3474,314 +2911,19 @@ def scan_url_api():
     return jsonify(**virustotal_pending_result())
 
 
-# ----------------------------------------------------------------- VietQR bank verification
+# ----------------------------------------------------------------- legacy bank endpoints (disabled)
 @app.get("/api/bank/list")
 def bank_list():
-    """Return the current public VietQR bank registry; no account data is requested."""
-    req = urllib.request.Request(
-        "https://api.vietqr.io/v2/banks",
-        headers={"Accept": "application/json", "User-Agent": "ScamShieldVN/1.0"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=12) as response:
-            raw = response.read(2 * 1024 * 1024 + 1)
-        if len(raw) > 2 * 1024 * 1024:
-            raise ApiError("Danh sách ngân hàng vượt giới hạn", 502)
-        payload = json.loads(raw.decode("utf-8"))
-        banks = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(banks, list):
-            raise ApiError("Nguồn dữ liệu ngân hàng trả về không hợp lệ", 502)
-        safe = []
-        for bank in banks:
-            if not isinstance(bank, dict):
-                continue
-            bin_code = re.sub(r"\D", "", str(bank.get("bin", "")))
-            if len(bin_code) != 6:
-                continue
-            safe.append({
-                "name": str(bank.get("name", ""))[:160],
-                "code": str(bank.get("code", ""))[:24],
-                "bin": bin_code,
-                "shortName": str(bank.get("shortName", ""))[:80],
-                "logo": str(bank.get("logo", ""))[:300],
-                "lookupSupported": int(bank.get("lookupSupported", 0) or 0),
-                "transferSupported": int(bank.get("transferSupported", 0) or 0),
-            })
-        return jsonify(data=safe, source="VietQR")
-    except ApiError:
-        raise
-    except Exception:
-        app.logger.warning("Could not refresh VietQR bank registry")
-        raise ApiError("Không tải được danh sách ngân hàng. Hãy thử lại sau.", 502)
+    raise ApiError("Tính năng tra cứu ngân hàng đã được tắt trong cấu hình ScamShield.", 410)
 
 
 @app.post("/api/bank/lookup")
 @auth
 def bank_lookup():
-    """Lookup account name via VietQR. Credentials stay on the server and are never logged."""
-    rate_limit(("bank_lookup", g.user["id"]), 12, 60)
-    if not VIETQR_CLIENT_ID or not VIETQR_API_KEY:
-        raise ApiError("Máy chủ chưa cấu hình dịch vụ tra cứu VietQR. Quản trị viên cần thêm VIETQR_CLIENT_ID và VIETQR_API_KEY vào môi trường server.", 503)
-
-    d = body()
-    bin_code = re.sub(r"\D", "", str(d.get("bin", "")))
-    account_number = re.sub(r"\s", "", str(d.get("accountNumber", "")))
-    if not re.fullmatch(r"\d{6}", bin_code):
-        raise ApiError("Mã BIN ngân hàng phải có 6 chữ số.")
-    if not re.fullmatch(r"\d{6,30}", account_number):
-        raise ApiError("Số tài khoản phải gồm 6–30 chữ số.")
-
-    payload = json.dumps({"bin": int(bin_code), "accountNumber": account_number}).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.vietqr.io/v2/lookup",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "x-client-id": VIETQR_CLIENT_ID,
-            "x-api-key": VIETQR_API_KEY,
-            "User-Agent": "ScamShieldVN/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=18) as response:
-            raw = response.read(64 * 1024)
-        result = json.loads(raw.decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        # Do not log the request payload, account number, or credential headers.
-        raise ApiError("Dịch vụ tra cứu ngân hàng từ chối yêu cầu. Hãy kiểm tra cấu hình VietQR.", 502)
-    except Exception:
-        app.logger.warning("VietQR account-name lookup failed")
-        raise ApiError("Không kết nối được dịch vụ tra cứu ngân hàng.", 502)
-
-    if not isinstance(result, dict) or str(result.get("code", "")) != "00":
-        detail = str(result.get("desc", "Không tra cứu được tài khoản"))[:180] if isinstance(result, dict) else "Không tra cứu được tài khoản"
-        raise ApiError(detail, 422)
-    data = result.get("data") or {}
-    account_name = str(data.get("accountName", "")).strip() if isinstance(data, dict) else ""
-    if not account_name:
-        raise ApiError("Ngân hàng không trả về tên tài khoản.", 422)
-    # No request or result is persisted in the ScamShield database.
-    return jsonify(ok=True, accountName=account_name, bankBin=bin_code, accountNumberMasked="*" * max(0, len(account_number) - 4) + account_number[-4:])
+    raise ApiError("Tính năng tra cứu ngân hàng đã được tắt trong cấu hình ScamShield.", 410)
 
 
-@app.post("/api/analyze/media")
-@auth
-def analyze_media():
-    rate_limit(("am", g.user["id"]), 15)
-    d = body()
-    mime = str(d.get("mime", "image/jpeg")).lower()
-    if mime not in ("image/jpeg", "image/png", "image/webp"):
-        raise ApiError("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP")
-    raw = str(d.get("data", ""))
-    if raw.startswith("data:"):
-        raw = raw.split(",", 1)[-1]
-    try:
-        img = base64.b64decode(raw, validate=False)
-    except Exception:
-        raise ApiError("Không đọc được ảnh")
-    if not img:
-        raise ApiError("Không đọc được ảnh")
-    if len(img) > MAX_IMAGE_BYTES:
-        raise ApiError("Ảnh quá lớn (tối đa 5MB)")
-
-    head = img[:200_000].lower()
-    notes, score = [], 0.0
-    if any(m in head for m in AI_MARKERS):
-        score = 0.9
-        notes.append("Siêu dữ liệu ảnh có dấu vết công cụ tạo ảnh AI")
-    elif any(m in head for m in EDIT_MARKERS):
-        score = 0.55
-        notes.append("Siêu dữ liệu cho thấy ảnh đã qua phần mềm chỉnh sửa")
-    elif mime == "image/jpeg" and b"exif" not in head:
-        score = 0.25
-        notes.append("Ảnh không có thông tin chụp (EXIF), có thể đã bị xử lý hoặc gửi qua mạng xã hội")
-
-    ai_started = time.perf_counter()
-    raw_ai = ai_generate(MEDIA_SYSTEM, [
-        {"type": "image", "source": {"type": "base64", "media_type": mime, "data": base64.b64encode(img).decode()}},
-        {"type": "text", "text": "Đánh giá ảnh này."}], max_tokens=300)
-    ai = parse_json(raw_ai)
-    ai_ok = isinstance(ai, dict) and isinstance(ai.get("fake_probability"), (int, float))
-    failure_reason = None
-    if not ai_ok:
-        failure_reason = gemini_failure_reason() or (
-            "Gemini trả nội dung ảnh không đúng định dạng kết quả." if raw_ai
-            else "Gemini không phân tích được ảnh; chỉ sử dụng dấu hiệu kỹ thuật cục bộ."
-        )
-    record_ai_status(
-        "chat", "success" if ai_ok else "failure", ai_started,
-        f"Kiểm tra ảnh ({mime}, {len(img)} byte). Không lưu tệp ảnh.",
-        failure_reason, gemini_failure_code(),
-    )
-    if ai_ok:
-        p = max(0.0, min(1.0, float(ai["fake_probability"])))
-        score = max(score, 0.6 * p + 0.4 * score) if score else p
-        if ai.get("note"):
-            notes.insert(0, str(ai["note"])[:200])
-    score = round(min(score, 1.0), 2)
-    verdict = "likely_fake" if score >= 0.65 else "uncertain" if score >= 0.35 else "likely_real"
-    note = " ".join(notes) or "Chưa thấy dấu hiệu bất thường. Kết quả chỉ mang tính tham khảo."
-    return jsonify(verdict=verdict, score=score, note=note)  # score: 0..1 (app tự nhân 100 để hiện %)
-
-
-def _deepfakebench_unavailable(note, status="unavailable"):
-    """Return an explicitly unverified result; never convert missing inference into 'real'."""
-    return jsonify(
-        verdict="uncertain",
-        confidence="LOW",
-        frames_analyzed=0,
-        note=note,
-        model=DEEPFAKEBENCH_MODEL,
-        detector="DeepfakeBench",
-        model_status=status,
-    )
-
-
-@app.post("/api/analyze/video")
-@auth
-def analyze_video():
-    """Forward a short, consented face-frame sequence to the configured DeepfakeBench service."""
-    rate_limit(("video", g.user["id"]), 8)
-    d = body()
-    if not DEEPFAKEBENCH_URL:
-        return _deepfakebench_unavailable(
-            "Máy chủ chưa cấu hình dịch vụ DeepfakeBench. Chưa thể xác minh video này; không xem là an toàn.",
-            "not_configured",
-        )
-
-    parsed = urlparse(DEEPFAKEBENCH_URL)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        app.logger.error("DeepfakeBench URL is invalid; check server configuration.")
-        return _deepfakebench_unavailable(
-            "Địa chỉ dịch vụ DeepfakeBench chưa hợp lệ. Video chưa được xác minh.",
-            "configuration_error",
-        )
-
-    frames = d.get("frames")
-    if not isinstance(frames, list) or not (MIN_VIDEO_FRAMES <= len(frames) <= MAX_VIDEO_FRAMES):
-        raise ApiError(f"Cần gửi từ {MIN_VIDEO_FRAMES} đến {MAX_VIDEO_FRAMES} khung hình khuôn mặt.")
-    try:
-        duration_ms = int(d.get("duration_ms", 0))
-    except (TypeError, ValueError):
-        raise ApiError("Thời lượng video không hợp lệ.")
-    if duration_ms < 3000 or duration_ms > 30000:
-        raise ApiError("Thời lượng phân tích phải trong khoảng 3–30 giây.")
-
-    normalized_frames = []
-    total_bytes = 0
-    previous_timestamp = -1
-    allowed_mimes = {"image/jpeg", "image/png", "image/webp"}
-    for index, frame in enumerate(frames):
-        if not isinstance(frame, dict):
-            raise ApiError(f"Khung hình {index + 1} không hợp lệ.")
-        mime = str(frame.get("mime", "image/jpeg")).lower().strip()
-        if mime not in allowed_mimes:
-            raise ApiError(f"Định dạng khung hình {index + 1} không được hỗ trợ.")
-        try:
-            timestamp_ms = int(frame.get("timestamp_ms", -1))
-        except (TypeError, ValueError):
-            raise ApiError(f"Mốc thời gian khung hình {index + 1} không hợp lệ.")
-        if timestamp_ms < 0 or timestamp_ms <= previous_timestamp or timestamp_ms > duration_ms + 1000:
-            raise ApiError("Các mốc thời gian khung hình phải tăng dần và nằm trong thời lượng video.")
-        previous_timestamp = timestamp_ms
-
-        encoded = str(frame.get("data", "")).strip()
-        if encoded.startswith("data:"):
-            encoded = encoded.split(",", 1)[-1]
-        try:
-            image_bytes = base64.b64decode(encoded, validate=True)
-        except Exception:
-            raise ApiError(f"Không giải mã được khung hình {index + 1}.")
-        if not image_bytes or len(image_bytes) > MAX_VIDEO_FRAME_BYTES:
-            raise ApiError(f"Khung hình {index + 1} rỗng hoặc vượt giới hạn 250 KB.")
-
-        valid_signature = (
-            (mime == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
-            or (mime == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
-            or (mime == "image/webp" and len(image_bytes) >= 12
-                and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP")
-        )
-        if not valid_signature:
-            raise ApiError(f"Nội dung khung hình {index + 1} không khớp định dạng {mime}.")
-        total_bytes += len(image_bytes)
-        if total_bytes > MAX_VIDEO_TOTAL_BYTES:
-            raise ApiError("Tổng dung lượng chuỗi khung hình vượt giới hạn 4 MB.")
-        normalized_frames.append({
-            "timestamp_ms": timestamp_ms,
-            "mime": mime,
-            "data": base64.b64encode(image_bytes).decode("ascii"),
-        })
-
-    payload = {
-        "model": DEEPFAKEBENCH_MODEL,
-        "duration_ms": duration_ms,
-        "frames": normalized_frames,
-    }
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
-    if DEEPFAKEBENCH_API_KEY:
-        headers["X-API-Key"] = DEEPFAKEBENCH_API_KEY
-    req = urllib.request.Request(
-        DEEPFAKEBENCH_URL,
-        data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=DEEPFAKEBENCH_TIMEOUT_SEC) as response:
-            raw = response.read(128 * 1024 + 1)
-        if len(raw) > 128 * 1024:
-            raise ValueError("DeepfakeBench response too large")
-        result = json.loads(raw.decode("utf-8"))
-    except Exception as exc:
-        app.logger.warning("DeepfakeBench inference unavailable (%s).", type(exc).__name__)
-        return _deepfakebench_unavailable(
-            "Không kết nối được bộ phân tích DeepfakeBench. Video chưa được xác minh.",
-            "inference_unavailable",
-        )
-
-    if not isinstance(result, dict):
-        return _deepfakebench_unavailable("DeepfakeBench trả về dữ liệu không hợp lệ.", "invalid_response")
-    verdict = str(result.get("verdict", "")).lower()
-    if verdict not in {"likely_fake", "suspicious", "likely_real", "uncertain"}:
-        return _deepfakebench_unavailable(
-            "Bộ phân tích chưa trả về kết luận hợp lệ. Video chưa được xác minh.",
-            "invalid_response",
-        )
-    confidence = str(result.get("confidence", "LOW")).upper()
-    if confidence not in {"LOW", "MEDIUM", "HIGH"}:
-        confidence = "LOW"
-    try:
-        frames_analyzed = int(result.get("frames_analyzed", len(normalized_frames)))
-    except (TypeError, ValueError):
-        frames_analyzed = len(normalized_frames)
-    frames_analyzed = max(0, min(len(normalized_frames), frames_analyzed))
-    if frames_analyzed < MIN_VIDEO_FRAMES:
-        verdict, confidence = "uncertain", "LOW"
-    note = re.sub(r"[\x00-\x1f\x7f]", " ", str(result.get("note", ""))).strip()[:500]
-    if not note:
-        note = "Kết quả DeepfakeBench chỉ là chỉ báo hỗ trợ, không xác thực danh tính người gọi."
-    model_name = re.sub(r"[^a-zA-Z0-9._-]", "", str(result.get("model", DEEPFAKEBENCH_MODEL)))[:80]
-    fake_probability = result.get("fake_probability")
-    try:
-        fake_probability = max(0.0, min(1.0, float(fake_probability)))
-    except (TypeError, ValueError):
-        fake_probability = None
-
-    return jsonify(
-        verdict=verdict,
-        confidence=confidence,
-        frames_analyzed=frames_analyzed,
-        note=note,
-        model=model_name or DEEPFAKEBENCH_MODEL,
-        detector="DeepfakeBench",
-        model_status="ok",
-        fake_probability=fake_probability,
-    )
-
-
-start_news_worker()
+start_news_worker()start_news_worker()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
