@@ -1,5 +1,4 @@
 import base64
-import io
 import json
 import os
 import tempfile
@@ -11,16 +10,15 @@ from unittest.mock import patch
 _TEST_DATA = tempfile.TemporaryDirectory(prefix="scamshield-video-test-")
 os.environ.setdefault("DATA_DIR", _TEST_DATA.name)
 os.environ.setdefault("DB_PATH", str(Path(_TEST_DATA.name) / "video-test.db"))
-os.environ.setdefault("SECRET_KEY", "deepfake-video-test-secret")
+os.environ.setdefault("SECRET_KEY", "video-frame-test-secret")
 os.environ.setdefault("ADMIN_KEY", "")
 os.environ.setdefault("NEWS_ENABLED", "false")
-os.environ.setdefault("AI_PROVIDER", "openrouter")
 os.environ.setdefault("ALLOW_REGISTRATION", "true")
 
 import server
 
 
-class DeepfakeVideoApiTests(unittest.TestCase):
+class VideoFrameAiApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         server.app.config.update(TESTING=True)
@@ -28,6 +26,9 @@ class DeepfakeVideoApiTests(unittest.TestCase):
 
     def setUp(self):
         server._hits.clear()
+        server.set_gemini_failure(None, None)
+        server._GEMINI_LOCAL.provider_used = "groq"
+        server._GEMINI_LOCAL.model_used = "qwen/qwen3.8-27b"
 
     def register(self):
         email = f"video-{uuid.uuid4().hex[:8]}@example.test"
@@ -39,10 +40,10 @@ class DeepfakeVideoApiTests(unittest.TestCase):
         return {"Authorization": "Bearer " + response.get_json()["token"]}
 
     @staticmethod
-    def frames(count=16):
+    def frames(count=8):
         result = []
         for index in range(count):
-            # Minimal JPEG signature fixture; inference is mocked in these API tests.
+            # Minimal JPEG-signature fixture; model inference is mocked in API tests.
             raw = b"\xff\xd8\xff" + bytes([index]) + b"\xff\xd9"
             result.append({
                 "timestamp_ms": index * 1000,
@@ -58,40 +59,15 @@ class DeepfakeVideoApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 401)
 
-    def test_missing_deepfakebench_returns_unverified_not_real(self):
+    def test_forwards_ordered_frames_to_groq_gemini_ai_and_returns_result(self):
         headers = self.register()
-        with patch.object(server, "DEEPFAKEBENCH_URL", ""):
-            response = self.client.post(
-                "/api/analyze/video",
-                headers=headers,
-                json={"duration_ms": 15000, "frames": self.frames()},
-            )
-        self.assertEqual(response.status_code, 200)
-        result = response.get_json()
-        self.assertEqual(result["verdict"], "uncertain")
-        self.assertEqual(result["model_status"], "not_configured")
-        self.assertEqual(result["frames_analyzed"], 0)
-
-    def test_forwards_ordered_frames_and_returns_detector_result(self):
-        headers = self.register()
-        upstream_result = {
+        ai_result = json.dumps({
             "verdict": "suspicious",
             "confidence": "MEDIUM",
-            "frames_analyzed": 16,
             "fake_probability": 0.73,
-            "model": "ftcn-test",
-            "note": "Temporal pattern needs independent verification.",
-        }
-        with patch.multiple(
-            server,
-            DEEPFAKEBENCH_URL="http://127.0.0.1:9001/predict",
-            DEEPFAKEBENCH_API_KEY="test-service-key",
-            DEEPFAKEBENCH_MODEL="ftcn",
-        ), patch.object(
-            server.urllib.request,
-            "urlopen",
-            return_value=io.BytesIO(json.dumps(upstream_result).encode("utf-8")),
-        ) as call:
+            "note": "Một số chi tiết hình ảnh thay đổi không nhất quán.",
+        }, ensure_ascii=False)
+        with patch.object(server, "ai_generate", return_value=ai_result) as ai_call:
             response = self.client.post(
                 "/api/analyze/video",
                 headers=headers,
@@ -101,27 +77,42 @@ class DeepfakeVideoApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_json())
         result = response.get_json()
         self.assertEqual(result["verdict"], "suspicious")
-        self.assertEqual(result["frames_analyzed"], 16)
-        self.assertEqual(result["model"], "ftcn-test")
-        request = call.call_args.args[0]
-        self.assertEqual(request.full_url, "http://127.0.0.1:9001/predict")
-        self.assertEqual(request.get_header("X-api-key"), "test-service-key")
-        payload = json.loads(request.data.decode("utf-8"))
-        self.assertEqual(payload["model"], "ftcn")
-        self.assertEqual(len(payload["frames"]), 16)
-        self.assertEqual(
-            [frame["timestamp_ms"] for frame in payload["frames"]],
-            sorted(frame["timestamp_ms"] for frame in payload["frames"]),
-        )
+        self.assertEqual(result["confidence"], "MEDIUM")
+        self.assertEqual(result["frames_analyzed"], 8)
+        self.assertEqual(result["model_provider"], "groq")
+        self.assertTrue(result["ai"])
+        system, content = ai_call.call_args.args[:2]
+        self.assertEqual(system, server.VIDEO_SYSTEM)
+        image_items = [item for item in content if item.get("type") == "image"]
+        self.assertEqual(len(image_items), 8)
+        decoded = [base64.b64decode(item["source"]["data"]) for item in image_items]
+        self.assertEqual(decoded[0], b"\xff\xd8\xff\x00\xff\xd9")
+        self.assertEqual(decoded[-1], b"\xff\xd8\xff\x07\xff\xd9")
+        self.assertIn("không phân tích âm thanh", result["note"])
 
-    def test_rejects_too_few_frames(self):
+    def test_returns_uncertain_when_groq_and_gemini_both_fail(self):
         headers = self.register()
-        with patch.object(server, "DEEPFAKEBENCH_URL", "http://127.0.0.1:9001/predict"):
+        server.set_gemini_failure("AI chính (Groq): HTTP 403 | AI dự phòng (Gemini): HTTP 503", 503)
+        with patch.object(server, "ai_generate", return_value=None):
             response = self.client.post(
                 "/api/analyze/video",
                 headers=headers,
-                json={"duration_ms": 7000, "frames": self.frames(7)},
+                json={"duration_ms": 15000, "frames": self.frames()},
             )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        result = response.get_json()
+        self.assertEqual(result["verdict"], "uncertain")
+        self.assertEqual(result["model_status"], "unavailable")
+        self.assertFalse(result["ai"])
+        self.assertEqual(result["frames_analyzed"], 0)
+
+    def test_rejects_too_few_frames(self):
+        headers = self.register()
+        response = self.client.post(
+            "/api/analyze/video",
+            headers=headers,
+            json={"duration_ms": 7000, "frames": self.frames(7)},
+        )
         self.assertEqual(response.status_code, 400)
         self.assertIn("8", response.get_json()["error"])
 
@@ -129,12 +120,11 @@ class DeepfakeVideoApiTests(unittest.TestCase):
         headers = self.register()
         frames = self.frames()
         frames[0]["data"] = base64.b64encode(b"not-an-image").decode("ascii")
-        with patch.object(server, "DEEPFAKEBENCH_URL", "http://127.0.0.1:9001/predict"):
-            response = self.client.post(
-                "/api/analyze/video",
-                headers=headers,
-                json={"duration_ms": 15000, "frames": frames},
-            )
+        response = self.client.post(
+            "/api/analyze/video",
+            headers=headers,
+            json={"duration_ms": 15000, "frames": frames},
+        )
         self.assertEqual(response.status_code, 400)
         self.assertIn("không khớp", response.get_json()["error"])
 
