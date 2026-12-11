@@ -210,7 +210,7 @@ kích thước tin nhắn; không lưu transcript. Ảnh không được lưu. Q
 
 
 Mở `/admin` từ chính máy chạy server và đăng nhập bằng `ADMIN_KEY`.
-Mục **AI & Hệ thống** hiển thị Groq là AI chính, Gemini là dự phòng, model, thời điểm gọi gần nhất,
+Mục **AI & Hệ thống** hiển thị Groq là AI chính, Gemini là dự phòng, trạng thái nạp PhoBERT NEW_1307 V5, model, thời điểm gọi gần nhất,
 lượt thành công/thất bại riêng cho **Theo dõi chat** và **Chatbot thông thường**,
 thời điểm server khởi động và tình trạng file TFLite. Thời gian hiển thị theo múi giờ Việt Nam.
 Số liệu lời gọi AI chỉ được giữ trong bộ nhớ của tiến trình server và đặt lại khi khởi động lại;
