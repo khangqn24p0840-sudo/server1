@@ -307,6 +307,10 @@ def init_db():
           user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           enabled INTEGER NOT NULL DEFAULT 0,
           updated_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS call_monitor_settings(
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS family_chats(
           id INTEGER PRIMARY KEY,
           name TEXT NOT NULL,
@@ -2492,17 +2496,52 @@ def monitor_consent_api():
     return jsonify(ok=True, enabled=enabled, updated_at=now)
 
 
+@app.post("/api/monitor/call-consent")
+@auth
+def monitor_call_consent_api():
+    """Persist the user's separate opt-in choice for AI analysis of call transcripts."""
+    rate_limit(("monitor_call_consent", g.user["id"]), 20, per=60)
+    enabled = body().get("enabled")
+    if not isinstance(enabled, bool):
+        raise ApiError("Trường enabled phải là true hoặc false.")
+    now = int(time.time())
+    db().execute(
+        "INSERT INTO call_monitor_settings(user_id,enabled,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at",
+        (g.user["id"], 1 if enabled else 0, now),
+    )
+    db().commit()
+    return jsonify(ok=True, enabled=enabled, updated_at=now)
+
+
 @app.post("/api/monitor/conversation")
 @auth
 def monitor_conversation_api():
-    """Analyze one selected tracked conversation with the configured AI provider; transcript is not stored server-side."""
-    rate_limit(("monitor_conversation", g.user["id"]), 12, per=60)
+    return _monitor_conversation_request(is_call=False)
+
+
+@app.post("/api/monitor/call-conversation")
+@auth
+def monitor_call_conversation_api():
+    """Analyze an opt-in call transcript; the transcript is not stored server-side."""
+    return _monitor_conversation_request(is_call=True)
+
+
+def _monitor_conversation_request(is_call=False):
+    """Analyze an opted-in conversation/call transcript without persisting its content."""
+    feature_key = "monitor_call_conversation" if is_call else "monitor_conversation"
+    rate_limit((feature_key, g.user["id"]), 12, per=60)
+    consent_table = "call_monitor_settings" if is_call else "monitor_settings"
     consent = db().execute(
-        "SELECT enabled FROM monitor_settings WHERE user_id=?",
+        "SELECT enabled FROM " + consent_table + " WHERE user_id=?",
         (g.user["id"],),
     ).fetchone()
     if not consent or not consent["enabled"]:
-        raise ApiError("Bạn chưa đồng ý bật phân tích hội thoại tự động.", 403)
+        message = (
+            "Bạn chưa đồng ý bật phân tích lời thoại cuộc gọi."
+            if is_call else "Bạn chưa đồng ý bật phân tích hội thoại tự động."
+        )
+        raise ApiError(message, 403)
 
     if not provider_is_configured():
         primary_provider = normalize_ai_provider(AI_PROVIDER)
@@ -2555,7 +2594,7 @@ def monitor_conversation_api():
         sender_confidence = max(0.0, min(1.0, sender_confidence))
         source = str(item.get("source", "legacy")).strip().lower()[:24]
         source = {"screen": "accessibility", "social": "notification"}.get(source, source)
-        if source not in ("accessibility", "notification", "sms", "legacy"):
+        if source not in ("accessibility", "notification", "sms", "call", "legacy"):
             source = "legacy"
 
         raw_timestamp = item.get("timestamp")
@@ -2617,8 +2656,24 @@ def monitor_conversation_api():
         "\"behavior_patterns\": [\"tối đa 8 hành vi/chiến thuật quan sát được\"], "
         "\"open_questions\": [\"tối đa 5 điểm còn thiếu cần xác minh\"]}}."
     )
+    if is_call:
+        system += (
+            "Đây là bản chép lời nhận dạng từ micro trong một cuộc gọi, không phải bản ghi âm đầy đủ. "
+            "Micro có thể nghe một phía, hai phía hoặc bỏ lỡ câu nói; mọi người nói đều phải được xem là UNKNOWN "
+            "trừ khi transcript có dấu hiệu xưng danh trực tiếp và rõ ràng. Không gán câu nói cho chủ điện thoại "
+            "hay người gọi chỉ dựa vào thứ tự. Không suy diễn rằng người bị nghe thấy là người đang gọi; "
+            "hãy nêu giới hạn nguồn âm thanh và hạ confidence khi thiếu ngữ cảnh. "
+            "Đánh giá hành vi yêu cầu mã xác thực, chuyển tiền, cài ứng dụng, chia sẻ màn hình hoặc tiết lộ thông tin "
+            "dựa trên lời thoại thực tế, không chỉ từ khóa. "
+        )
+
     prompt = (
-        "Cập nhật bộ nhớ của RIÊNG cuộc trò chuyện này. Dùng bộ nhớ cũ làm nền, sau đó bổ sung diễn biến mới; "
+        (
+            "Đây là transcript cuộc gọi được nhận dạng qua micro. Vai trò người nói không được xác thực; "
+            "không gán lời nói cho USER hay OTHER khi chưa có bằng chứng, và phải nêu rõ phần âm thanh có thể thiếu.\n\n"
+            if is_call else ""
+        )
+        + "Cập nhật bộ nhớ của RIÊNG cuộc trò chuyện này. Dùng bộ nhớ cũ làm nền, sau đó bổ sung diễn biến mới; "
         "không bỏ mất tình tiết quan trọng trước đó, nhưng hãy sửa hoặc loại bỏ chi tiết đã bị tin mới bác bỏ. "
         "Trước tiên hãy lập lại trình tự sự kiện và xác định ai nói với ai. Với mỗi tin, xem sender_role, sender_confidence, source, message_timestamp và observed_at; "
         "không được đánh đồng thời điểm quan sát với thời điểm gửi. message_timestamp=null nghĩa là không biết thời điểm gửi. "
@@ -2633,9 +2688,9 @@ def monitor_conversation_api():
     )
 
     # PhoBERT contributes a second signal; the conservative fusion below can promote only to a caution warning.
-    phobert_status = "disabled" if not PHOBERT_URL else "unavailable"
+    phobert_status = "not_applicable" if is_call else ("disabled" if not PHOBERT_URL else "unavailable")
     phobert_result = None
-    if PHOBERT_URL:
+    if PHOBERT_URL and not is_call:
         try:
             phobert_result = call_phobert_assist(phobert_messages)
             phobert_status = "available"
@@ -2658,7 +2713,11 @@ def monitor_conversation_api():
     ai_started = time.perf_counter()
     raw = ai_generate(system, prompt, max_tokens=1400)
     normalized = normalize_conversation_analysis(raw)
-    request_preview = f"Phân tích cuộc trò chuyện ({len(lines)} tin nhắn, {total_chars} ký tự). Nội dung transcript không được lưu."
+    request_preview = (
+        f"Phân tích lời thoại cuộc gọi ({len(lines)} đoạn, {total_chars} ký tự). Nội dung transcript không được lưu."
+        if is_call else
+        f"Phân tích cuộc trò chuyện ({len(lines)} tin nhắn, {total_chars} ký tự). Nội dung transcript không được lưu."
+    )
     if normalized is None:
         reason = gemini_failure_reason() or "Nhà cung cấp AI trả nội dung không đúng cấu trúc phân tích yêu cầu."
         record_ai_status("monitor", "failure", ai_started, request_preview, reason, gemini_failure_code())
