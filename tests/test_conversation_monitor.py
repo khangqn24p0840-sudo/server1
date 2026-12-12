@@ -129,6 +129,59 @@ class ConversationMonitorApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_call_transcript_has_separate_opt_in_and_revocation(self):
+        headers = self.register(enable_monitor=False)
+        body = {"messages": [{
+            "sender": "Lời thoại thu qua micro",
+            "text": "Người gọi yêu cầu chuyển tiền để xác minh tài khoản.",
+            "sender_role": "UNKNOWN",
+            "sender_confidence": 0.0,
+            "source": "call",
+            "timestamp": 1000,
+            "observed_at": 1000,
+        }]}
+        with patch.object(server, "ai_generate") as ai_call:
+            blocked = self.client.post(
+                "/api/monitor/call-conversation", json=body, headers=headers
+            )
+        self.assertEqual(blocked.status_code, 403)
+        ai_call.assert_not_called()
+
+        enabled = self.client.post(
+            "/api/monitor/call-consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.get_json())
+
+        raw = monitor_result()
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"):
+            with patch.object(server, "ai_generate", return_value=raw) as ai_call:
+                allowed = self.client.post(
+                    "/api/monitor/call-conversation", json=body, headers=headers
+                )
+        self.assertEqual(allowed.status_code, 200, allowed.get_json())
+        self.assertTrue(allowed.get_json()["ai"])
+        system, prompt = ai_call.call_args.args[:2]
+        self.assertIn('"source": "call"', prompt)
+        self.assertIn("bản chép lời tự động từ micro", system)
+
+        disabled = self.client.post(
+            "/api/monitor/call-consent", json={"enabled": False}, headers=headers
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.get_json())
+        with patch.object(server, "ai_generate") as ai_call:
+            blocked_again = self.client.post(
+                "/api/monitor/call-conversation", json=body, headers=headers
+            )
+        self.assertEqual(blocked_again.status_code, 403)
+        ai_call.assert_not_called()
+
+    def test_call_consent_requires_boolean(self):
+        headers = self.register(enable_monitor=False)
+        response = self.client.post(
+            "/api/monitor/call-consent", json={"enabled": "true"}, headers=headers
+        )
+        self.assertEqual(response.status_code, 400)
+
     def test_monitor_sends_context_to_the_configured_ai_and_returns_bounded_result(self):
         headers = self.register()
         raw = monitor_result()

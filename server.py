@@ -307,6 +307,10 @@ def init_db():
           user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           enabled INTEGER NOT NULL DEFAULT 0,
           updated_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS call_monitor_settings(
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS family_chats(
           id INTEGER PRIMARY KEY,
           name TEXT NOT NULL,
@@ -2492,17 +2496,58 @@ def monitor_consent_api():
     return jsonify(ok=True, enabled=enabled, updated_at=now)
 
 
+@app.post("/api/monitor/call-consent")
+@auth
+def monitor_call_consent_api():
+    """Persist a separate opt-in for sending call speech transcripts to the AI server."""
+    rate_limit(("monitor_call_consent", g.user["id"]), 20, per=60)
+    enabled = body().get("enabled")
+    if not isinstance(enabled, bool):
+        raise ApiError("Trường enabled phải là true hoặc false.", 400)
+    now = int(time.time())
+    db().execute(
+        "INSERT INTO call_monitor_settings(user_id,enabled,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=excluded.updated_at",
+        (g.user["id"], 1 if enabled else 0, now),
+    )
+    db().commit()
+    return jsonify(ok=True, enabled=enabled, updated_at=now)
+
+
 @app.post("/api/monitor/conversation")
 @auth
 def monitor_conversation_api():
-    """Analyze one selected tracked conversation with the configured AI provider; transcript is not stored server-side."""
-    rate_limit(("monitor_conversation", g.user["id"]), 12, per=60)
-    consent = db().execute(
-        "SELECT enabled FROM monitor_settings WHERE user_id=?",
-        (g.user["id"],),
-    ).fetchone()
+    return _monitor_conversation_api_for_scope("conversation")
+
+
+@app.post("/api/monitor/call-conversation")
+@auth
+def monitor_call_conversation_api():
+    return _monitor_conversation_api_for_scope("call")
+
+
+def _monitor_conversation_api_for_scope(scope):
+    """Analyze one opted-in conversation/call transcript; raw transcript is not stored server-side."""
+    is_call = scope == "call"
+    rate_limit(
+        ("monitor_call_conversation" if is_call else "monitor_conversation", g.user["id"]),
+        12,
+        per=60,
+    )
+    if is_call:
+        consent = db().execute(
+            "SELECT enabled FROM call_monitor_settings WHERE user_id=?",
+            (g.user["id"],),
+        ).fetchone()
+        consent_error = "Bạn chưa đồng ý gửi bản chép lời cuộc gọi lên AI server."
+    else:
+        consent = db().execute(
+            "SELECT enabled FROM monitor_settings WHERE user_id=?",
+            (g.user["id"],),
+        ).fetchone()
+        consent_error = "Bạn chưa đồng ý bật phân tích hội thoại tự động."
     if not consent or not consent["enabled"]:
-        raise ApiError("Bạn chưa đồng ý bật phân tích hội thoại tự động.", 403)
+        raise ApiError(consent_error, 403)
 
     if not provider_is_configured():
         primary_provider = normalize_ai_provider(AI_PROVIDER)
@@ -2555,7 +2600,7 @@ def monitor_conversation_api():
         sender_confidence = max(0.0, min(1.0, sender_confidence))
         source = str(item.get("source", "legacy")).strip().lower()[:24]
         source = {"screen": "accessibility", "social": "notification"}.get(source, source)
-        if source not in ("accessibility", "notification", "sms", "legacy"):
+        if source not in ("accessibility", "notification", "sms", "call", "legacy"):
             source = "legacy"
 
         raw_timestamp = item.get("timestamp")
@@ -2617,6 +2662,13 @@ def monitor_conversation_api():
         "\"behavior_patterns\": [\"tối đa 8 hành vi/chiến thuật quan sát được\"], "
         "\"open_questions\": [\"tối đa 5 điểm còn thiếu cần xác minh\"]}}."
     )
+    if scope == "call":
+        system += (
+            "Đây là bản chép lời tự động từ micro trong cuộc gọi; có thể thiếu tiếng người ở đầu bên kia, "
+            "câu chữ có thể sai do nhận dạng giọng nói và không đủ cơ sở để khẳng định danh tính người nói. "
+            "Đánh giá nội dung có điều kiện, nêu rõ phần nào không chắc chắn. "
+        )
+
     prompt = (
         "Cập nhật bộ nhớ của RIÊNG cuộc trò chuyện này. Dùng bộ nhớ cũ làm nền, sau đó bổ sung diễn biến mới; "
         "không bỏ mất tình tiết quan trọng trước đó, nhưng hãy sửa hoặc loại bỏ chi tiết đã bị tin mới bác bỏ. "
