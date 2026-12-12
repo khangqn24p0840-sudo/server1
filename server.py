@@ -2550,7 +2550,11 @@ def _monitor_conversation_request(is_call=False):
         required_key = provider_key_name(AI_PROVIDER)
         record_ai_status(
             "monitor", "failure", time.perf_counter(),
-            "Phân tích cuộc trò chuyện (chưa cấu hình nhà cung cấp AI).",
+            (
+                "Phân tích lời thoại cuộc gọi (chưa cấu hình nhà cung cấp AI)."
+                if is_call else
+                "Phân tích cuộc trò chuyện (chưa cấu hình nhà cung cấp AI)."
+            ),
             "Chưa cấu hình " + required_key + " trên máy chủ.",
         )
         raise ApiError("Chưa cấu hình OPENAI_API_KEY trên máy chủ.", 503)
@@ -2713,6 +2717,12 @@ def _monitor_conversation_request(is_call=False):
     ai_started = time.perf_counter()
     raw = ai_generate(system, prompt, max_tokens=1400)
     normalized = normalize_conversation_analysis(raw)
+    if normalized is not None and is_call:
+        # A microphone transcript does not identify which participant spoke.
+        normalized["actor"] = "UNKNOWN"
+        normalized["target"] = "UNKNOWN"
+        if normalized.get("confidence") == "HIGH":
+            normalized["confidence"] = "MEDIUM"
     request_preview = (
         f"Phân tích lời thoại cuộc gọi ({len(lines)} đoạn, {total_chars} ký tự). Nội dung transcript không được lưu."
         if is_call else
