@@ -160,9 +160,9 @@ class ConversationMonitorApiTests(unittest.TestCase):
                 )
         self.assertEqual(allowed.status_code, 200, allowed.get_json())
         self.assertTrue(allowed.get_json()["ai"])
-        prompt = ai_call.call_args.args[1]
+        system, prompt = ai_call.call_args.args[:2]
         self.assertIn('"source": "call"', prompt)
-        self.assertIn("bản chép lời tự động từ micro", prompt)
+        self.assertIn("bản chép lời tự động từ micro", system)
 
         disabled = self.client.post(
             "/api/monitor/call-consent", json={"enabled": False}, headers=headers
