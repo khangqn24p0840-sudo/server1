@@ -155,7 +155,7 @@ class ConversationMonitorApiTests(unittest.TestCase):
         )
         self.assertEqual(disabled_chat.status_code, 200)
 
-        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \\
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \
              patch.object(server, "ai_generate", return_value=monitor_result()):
             allowed = self.client.post(
                 "/api/monitor/call-conversation", json=body, headers=headers
@@ -191,7 +191,7 @@ class ConversationMonitorApiTests(unittest.TestCase):
         }
         with patch.multiple(
             server, OPENAI_API_KEY="openai-test-key", PHOBERT_URL="https://phobert.invalid"
-        ), patch.object(server, "call_phobert_assist") as phobert_call, \\
+        ), patch.object(server, "call_phobert_assist") as phobert_call, \
              patch.object(server, "ai_generate", return_value=monitor_result()) as ai_call:
             response = self.client.post(
                 "/api/monitor/call-conversation", json=payload, headers=headers
