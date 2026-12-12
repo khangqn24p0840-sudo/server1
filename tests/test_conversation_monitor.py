@@ -153,11 +153,11 @@ class ConversationMonitorApiTests(unittest.TestCase):
         self.assertEqual(enabled.status_code, 200, enabled.get_json())
 
         raw = monitor_result()
-        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \\
-             patch.object(server, "ai_generate", return_value=raw) as ai_call:
-            allowed = self.client.post(
-                "/api/monitor/call-conversation", json=body, headers=headers
-            )
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"):
+            with patch.object(server, "ai_generate", return_value=raw) as ai_call:
+                allowed = self.client.post(
+                    "/api/monitor/call-conversation", json=body, headers=headers
+                )
         self.assertEqual(allowed.status_code, 200, allowed.get_json())
         self.assertTrue(allowed.get_json()["ai"])
         prompt = ai_call.call_args.args[1]
