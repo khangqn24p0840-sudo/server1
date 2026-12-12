@@ -129,6 +129,92 @@ class ConversationMonitorApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_call_monitor_requires_authentication(self):
+        response = self.client.post(
+            "/api/monitor/call-conversation",
+            json={"messages": [{"sender": "Lời thoại", "text": "Xin chào", "source": "call"}]},
+        )
+        self.assertEqual(response.status_code, 401)
+
+    def test_call_consent_is_separate_from_chat_consent_and_can_be_revoked(self):
+        headers = self.register(enable_monitor=True)
+        body = {"messages": [{"sender": "Lời thoại", "text": "Xin chào", "source": "call"}]}
+        with patch.object(server, "ai_generate") as ai_call:
+            denied = self.client.post("/api/monitor/call-conversation", json=body, headers=headers)
+        self.assertEqual(denied.status_code, 403)
+        ai_call.assert_not_called()
+
+        enabled = self.client.post(
+            "/api/monitor/call-consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.get_json())
+
+        # Turning off chat monitoring must not revoke the independent call consent.
+        disabled_chat = self.client.post(
+            "/api/monitor/consent", json={"enabled": False}, headers=headers
+        )
+        self.assertEqual(disabled_chat.status_code, 200)
+
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \\
+             patch.object(server, "ai_generate", return_value=monitor_result()):
+            allowed = self.client.post(
+                "/api/monitor/call-conversation", json=body, headers=headers
+            )
+        self.assertEqual(allowed.status_code, 200, allowed.get_json())
+
+        revoked = self.client.post(
+            "/api/monitor/call-consent", json={"enabled": False}, headers=headers
+        )
+        self.assertEqual(revoked.status_code, 200)
+        with patch.object(server, "ai_generate") as ai_call:
+            blocked = self.client.post("/api/monitor/call-conversation", json=body, headers=headers)
+        self.assertEqual(blocked.status_code, 403)
+        ai_call.assert_not_called()
+
+    def test_call_transcript_uses_call_prompt_skips_phobert_and_hides_speaker_identity(self):
+        headers = self.register(enable_monitor=False)
+        consent = self.client.post(
+            "/api/monitor/call-consent", json={"enabled": True}, headers=headers
+        )
+        self.assertEqual(consent.status_code, 200)
+        secret_text = "Đọc mã xác thực 123456 rồi chuyển tiền ngay CALL_TRANSCRIPT_PRIVATE"
+        payload = {
+            "messages": [{
+                "sender": "Lời thoại thu qua micro",
+                "sender_role": "UNKNOWN",
+                "sender_confidence": 0.0,
+                "source": "call",
+                "text": secret_text,
+                "timestamp": None,
+                "observed_at": 123456,
+            }]
+        }
+        with patch.multiple(
+            server, OPENAI_API_KEY="openai-test-key", PHOBERT_URL="https://phobert.invalid"
+        ), patch.object(server, "call_phobert_assist") as phobert_call, \\
+             patch.object(server, "ai_generate", return_value=monitor_result()) as ai_call:
+            response = self.client.post(
+                "/api/monitor/call-conversation", json=payload, headers=headers
+            )
+        self.assertEqual(response.status_code, 200, response.get_json())
+        result = response.get_json()
+        self.assertEqual(result["actor"], "UNKNOWN")
+        self.assertEqual(result["target"], "UNKNOWN")
+        self.assertEqual(result["confidence"], "MEDIUM")
+        self.assertEqual(result["phobert_status"], "not_applicable")
+        phobert_call.assert_not_called()
+        prompt = ai_call.call_args.args[1]
+        self.assertIn("transcript cuộc gọi", prompt)
+        self.assertIn('"source": "call"', prompt)
+        self.assertIn('"sender_role": "UNKNOWN"', prompt)
+
+        with server.sqlite3.connect(server.DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT request_preview, failure_reason FROM ai_activity WHERE feature='monitor'"
+            ).fetchall()
+        self.assertTrue(rows)
+        self.assertNotIn(secret_text, repr(rows))
+
     def test_monitor_sends_context_to_the_configured_ai_and_returns_bounded_result(self):
         headers = self.register()
         raw = monitor_result()
