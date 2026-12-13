@@ -2337,6 +2337,7 @@ def apply_phobert_warning_fusion(analysis, phobert_result, source_messages, stat
         ),
         "model": PHOBERT_MODEL_NAME,
         "contributed_to_warning": False,
+        "reduced_warning": False,
         "original_risk_score": int(analysis.get("risk_score", 0)),
         "final_risk_score": int(analysis.get("risk_score", 0)),
     }
@@ -2359,6 +2360,77 @@ def apply_phobert_warning_fusion(analysis, phobert_result, source_messages, stat
         "risk_confidence": risk_confidence,
         "label_confidence": label_confidence,
     })
+
+    # A high-confidence PhoBERT report/safety label may reduce a false positive
+    # from keyword-heavy text, but only when the LLM independently agrees that
+    # this is retrospective/informational and there is no present active request.
+    try:
+        safe_risk_confidence = float(risk_confidence)
+        safe_label_confidence = float(label_confidence)
+    except (TypeError, ValueError):
+        safe_risk_confidence = 0.0
+        safe_label_confidence = 0.0
+    current_request = (
+        analysis.get("intent") in ("ACTIVE_REQUEST", "MIXED")
+        and analysis.get("temporal_context") in ("PRESENT", "MIXED")
+        and analysis.get("actor") == "OTHER"
+        and analysis.get("target") == "USER"
+    )
+    has_other_message = any(
+        isinstance(item, dict)
+        and str(item.get("sender_role", "UNKNOWN")).upper() == "OTHER"
+        for item in source_messages
+    )
+    retrospective_agreement = (
+        risk == "BENIGN"
+        and label == "REPORT_ONLY"
+        and analysis.get("intent") in ("RETROSPECTIVE", "QUOTED", "INFORMATIONAL")
+        and analysis.get("temporal_context") == "PAST"
+    )
+    safety_agreement = (
+        risk == "BENIGN"
+        and label == "SAFETY_DISCUSSION"
+        and analysis.get("intent") == "INFORMATIONAL"
+        and analysis.get("temporal_context") in ("PAST", "UNKNOWN")
+    )
+    if (
+        has_other_message
+        and not current_request
+        and (retrospective_agreement or safety_agreement)
+        and math.isfinite(safe_risk_confidence)
+        and math.isfinite(safe_label_confidence)
+        and safe_risk_confidence >= 0.90
+        and safe_label_confidence >= 0.85
+    ):
+        before = int(final.get("risk_score", 0))
+        # Bounded reduction: preserve residual caution if other independent
+        # evidence remains. This never rewrites a confirmed active request.
+        deduction = 50 if retrospective_agreement else 40
+        after = max(0, before - deduction)
+        final["risk_score"] = after
+        final["risk_level"] = "HIGH" if after >= 70 else "MEDIUM" if after >= 35 else "LOW"
+        final["evidence"] = (
+            final["evidence"] + [
+                "PhoBERT và AI ngữ cảnh cùng nhận diện nội dung là "
+                + ("lời kể lại sự việc trong quá khứ" if retrospective_agreement else "cảnh báo/hướng dẫn phòng tránh")
+                + f"; đã giảm {before - after} điểm nhưng vẫn kiểm tra riêng mọi yêu cầu mới."
+            ]
+        )[:5]
+        if after < 35:
+            final["recommended_action"] = (
+                "Nội dung chủ yếu là lời kể/cảnh báo phòng tránh. Chưa thấy yêu cầu hiện tại "
+                "buộc bạn cung cấp mã, chuyển tiền hoặc cài ứng dụng."
+            )
+        decision.update({
+            "status": "discounted_retrospective" if retrospective_agreement else "discounted_safety_advice",
+            "reduced_warning": after < before,
+            "original_risk_score": before,
+            "final_risk_score": after,
+            "reason": "PhoBERT và AI phân tích ngữ cảnh đồng thuận đây không phải yêu cầu hành động hiện tại.",
+            "deduction": before - after,
+        })
+        return final, decision
+
     if risk != "SCAM_LIKELY" or label not in (
         "SINGLE_DIRECT_REQUEST", "MULTI_TURN_ESCALATION"
     ):
@@ -2645,6 +2717,13 @@ def _monitor_conversation_request(is_call=False):
         "Đánh giá lại dựa trên bằng chứng hiện có, không mặc định giữ nguyên điểm rủi ro cũ. "
         "Chỉ trả về JSON hợp lệ, không thêm Markdown hay văn bản ngoài JSON. "
         "Hãy phân biệt lời kể lại quá khứ, câu trích dẫn, câu hỏi tìm hiểu và yêu cầu đang hướng trực tiếp tới người dùng. "
+        "Đặc biệt xử lý cách viết khẩu ngữ/teencode tiếng Việt như t, tao, tui, mik, mk, m, mi, ê, xém, suýt; "
+        "các cụm như hồi trước t xém bị lừa, t mới bị vụ lừa đảo này, họ kêu gửi mã, may t không gửi thường là lời kể quá khứ, không phải yêu cầu gửi mã hiện tại. "
+        "Một lời kể có thể nhắc link, chuyển tiền, OTP, tuyển việc hoặc dãy số mà không kêu người đọc làm theo. "
+        "Thông báo phòng tránh của cơ quan chức năng như Bộ Công an/công an khuyến cáo không cung cấp OTP, không chuyển tiền, không bấm link "
+        "phải được nhận diện là lời khuyên an toàn theo nội dung; không xác thực danh tính người gửi chỉ từ tên cơ quan. "
+        "Không xem riêng từ công an, OTP, đường link, chuyển tiền hoặc tuyển việc là bằng chứng đủ để kết luận lừa đảo. "
+        "Nếu nội dung kể lại nhưng sau đó xuất hiện một yêu cầu mới, hiện tại, từ OTHER tới USER, phải đánh giá yêu cầu mới độc lập và không giảm điểm vì phần kể trước. "
         "Không chấm điểm cao chỉ vì tin nhắn nhắc OTP, chuyển tiền, ngân hàng hoặc lừa đảo. "
         "Một câu chuyện quá khứ hoặc lời trích dẫn không phải yêu cầu đang diễn ra; tuy nhiên, nếu sau đó xuất hiện yêu cầu mới ở hiện tại, vẫn phải đánh giá yêu cầu mới. "
         "Dùng sender_role để phân biệt USER (SELF) với OTHER. Nếu sender_role là UNKNOWN hoặc sender_confidence dưới 0.70, không được khẳng định ai đã nói câu đó; phải hạ confidence và ghi rõ dữ liệu chưa đủ. "
