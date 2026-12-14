@@ -2531,12 +2531,14 @@ def _monitor_conversation_request(is_call=False):
     """Analyze an opted-in conversation/call transcript without persisting its content."""
     feature_key = "monitor_call_conversation" if is_call else "monitor_conversation"
     rate_limit((feature_key, g.user["id"]), 12, per=60)
+    request_data = body()
+    manual_consent = (not is_call) and request_data.get("manual_consent") is True
     consent_table = "call_monitor_settings" if is_call else "monitor_settings"
     consent = db().execute(
         "SELECT enabled FROM " + consent_table + " WHERE user_id=?",
         (g.user["id"],),
     ).fetchone()
-    if not consent or not consent["enabled"]:
+    if (not consent or not consent["enabled"]) and not manual_consent:
         message = (
             "Bạn chưa đồng ý bật phân tích lời thoại cuộc gọi."
             if is_call else "Bạn chưa đồng ý bật phân tích hội thoại tự động."
@@ -2559,7 +2561,6 @@ def _monitor_conversation_request(is_call=False):
         )
         raise ApiError("Chưa cấu hình OPENAI_API_KEY trên máy chủ.", 503)
 
-    request_data = body()
     incoming = request_data.get("messages")
     if not isinstance(incoming, list) or not incoming or len(incoming) > 12:
         raise ApiError("Cần gửi từ 1 đến 12 tin nhắn của một cuộc trò chuyện.")
