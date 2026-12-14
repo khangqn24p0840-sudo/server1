@@ -129,6 +129,41 @@ class ConversationMonitorApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_manual_consent_allows_one_request_without_enabling_auto_monitor(self):
+        headers = self.register(enable_monitor=False)
+        body = {
+            "manual_consent": True,
+            "messages": [{"sender": "Người gửi", "text": "Nội dung cần kiểm tra", "timestamp": 1000}],
+        }
+        with patch.multiple(server, OPENAI_API_KEY="openai-test-key"), \
+             patch.object(server, "ai_generate", return_value=monitor_result()) as ai_call:
+            manual = self.client.post("/api/monitor/conversation", json=body, headers=headers)
+        self.assertEqual(manual.status_code, 200, manual.get_json())
+        ai_call.assert_called_once()
+
+        # One-time consent must not silently enable subsequent background requests.
+        with patch.object(server, "ai_generate") as ai_call:
+            automatic = self.client.post(
+                "/api/monitor/conversation",
+                json={"messages": body["messages"]},
+                headers=headers,
+            )
+        self.assertEqual(automatic.status_code, 403)
+        ai_call.assert_not_called()
+
+        # The manual chat consent flag must never bypass the separate call-consent gate.
+        with patch.object(server, "ai_generate") as ai_call:
+            call = self.client.post(
+                "/api/monitor/call-conversation",
+                json={
+                    "manual_consent": True,
+                    "messages": [{"sender": "Lời thoại", "text": "Xin chào", "source": "call"}],
+                },
+                headers=headers,
+            )
+        self.assertEqual(call.status_code, 403)
+        ai_call.assert_not_called()
+
     def test_call_monitor_requires_authentication(self):
         response = self.client.post(
             "/api/monitor/call-conversation",
